@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        edition: [classic, salesinvoice]
+        edition: [classic, salesinvoice, pro7]
         arch: [arm64, x64]
     defaults:
       run:
@@ -46,6 +46,7 @@ jobs:
             case "${{ matrix.edition }}" in
               classic) new="TradeDocs-classic-${base#TradeDocs-}" ;;
               salesinvoice) new="TradeDocs-salesinvoice-${base#TradeDocs-}" ;;
+              pro7) new="TradeDocs-pro7-${base#TradeDocs-}" ;;
             esac
             mv "$f" "release/$new"
           done

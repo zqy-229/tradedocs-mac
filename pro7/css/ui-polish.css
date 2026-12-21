@@ -1,0 +1,352 @@
+/* =============================================================
+ * UI 统一层（2026-11 清爽化）
+ * 目标：草稿抽屉 / 模板库抽屉 / 单据检查面板 三处「尺寸、间距、圆角、
+ *       字号、按钮」统一成一套尺度，去掉历史叠加的互相冲突样式。
+ * 放在文件末尾，靠后覆盖前面的旧规则。
+ * ============================================================= */
+
+/* ---------- 抽屉外壳 ---------- */
+.drawer {
+  width: min(460px, 92vw);
+  background: #fff;
+  border-left: 1px solid #e4e9f1;
+  box-shadow: -18px 0 48px rgba(16, 22, 34, .16);
+  display: flex;
+  flex-direction: column;
+}
+.drawer-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 52px;
+  padding: 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #1f2937;
+  border-bottom: 1px solid #eef1f6;
+  background: #fff;
+  flex: 0 0 auto;
+}
+.drawer-head .spacer { flex: 1; }
+.drawer-body {
+  flex: 1 1 auto;
+  overflow-y: auto;
+  padding: 12px 14px 18px;
+  scrollbar-width: thin;
+}
+.drawer-body::-webkit-scrollbar { width: 8px; }
+.drawer-body::-webkit-scrollbar-thumb { background: #d7dde7; border-radius: 8px; }
+
+/* 抽屉里的小按钮统一尺寸 */
+.drawer .btn-sm,
+.drawer .mini-btn {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+  border-radius: 7px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.drawer .mini-btn {
+  width: 26px;
+  padding: 0;
+  border: 1px solid #e6eaf2;
+  background: #fff;
+  color: #6b7280;
+  cursor: pointer;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.drawer .mini-btn:hover { background: #f3f6fb; border-color: #cfd9e8; color: #374151; }
+.drawer .mini-btn.danger:hover { background: #fdecec; border-color: #f3c2c2; color: #c62828; }
+.drawer .drawer-head .btn { height: 30px; padding: 0 11px; font-size: 12.5px; border-radius: 8px; }
+
+/* ---------- 分段页签（草稿/已保存、资料库五个页签） ---------- */
+.drawer .seg-tabs {
+  display: flex;
+  gap: 3px;
+  padding: 3px;
+  margin: 0 0 12px;
+  background: #f1f4f9;
+  border: 1px solid #e4e9f1;
+  border-radius: 11px;
+}
+.drawer .seg-tabs button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 32px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 12.5px;
+  color: #4d5666;
+  cursor: pointer;
+  transition: background .14s, color .14s, box-shadow .14s;
+}
+.drawer .seg-tabs button:hover { background: #e7edf7; color: #1f2937; }
+.drawer .seg-tabs button.active {
+  background: #fff;
+  color: #111827;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(16, 22, 34, .12);
+}
+.drawer .seg-tabs .cnt {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #dfe6f1;
+  color: #47536a;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+}
+.drawer .seg-tabs button.active .cnt { background: #e7eefb; color: #1e5cd0; }
+.drawer .seg-tabs .ico { font-size: 13px; }
+
+/* ---------- 类型筛选 chips ---------- */
+.drawer .type-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.drawer .type-chips button,
+.drawer .type-chip {
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid #e4e9f1;
+  border-radius: 999px;
+  background: #fff;
+  font-size: 12px;
+  color: #4d5666;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background .12s, border-color .12s, color .12s;
+}
+.drawer .type-chips button:hover { border-color: #cfd9e8; background: #f7f9fd; }
+.drawer .type-chips button.active,
+.drawer .type-chip.active {
+  background: #1e5cd0;
+  border-color: #1e5cd0;
+  color: #fff;
+  font-weight: 600;
+}
+.drawer .type-chips button.active .cnt,
+.drawer .type-chip.active .cnt { color: rgba(255, 255, 255, .85); }
+
+/* ---------- 搜索框 ---------- */
+.drawer input[type="search"] {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  margin-bottom: 10px !important;
+  border: 1px solid #e4e9f1;
+  border-radius: 9px;
+  font-size: 12.5px;
+  background: #fbfcfe;
+  color: #1f2937;
+}
+.drawer input[type="search"]:focus {
+  outline: none;
+  border-color: #1e5cd0;
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(30, 92, 208, .10);
+}
+
+/* ---------- 草稿分组 / 单据行 ---------- */
+.drawer .draft-group { margin-bottom: 14px; }
+.drawer .draft-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 7px;
+  padding: 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  letter-spacing: .3px;
+}
+.drawer .draft-group-head .n {
+  min-width: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eef2f8;
+  color: #5b6472;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  text-align: center;
+}
+.drawer .draft-item {
+  padding: 9px 10px;
+  margin-bottom: 6px;
+  border: 1px solid #e8ecf3;
+  border-radius: 10px;
+  background: #fff;
+  cursor: pointer;
+  transition: border-color .12s, background .12s, box-shadow .12s;
+}
+.drawer .draft-item:hover { border-color: #cfd9e8; background: #fafcff; box-shadow: 0 1px 3px rgba(16, 22, 34, .06); }
+.drawer .draft-item.active { border-color: #1e5cd0; background: #f5f9ff; box-shadow: 0 0 0 1px #1e5cd0 inset; }
+.drawer .draft-item .r1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+  min-width: 0;
+}
+.drawer .draft-item .r1 .spacer { flex: 1; }
+.drawer .draft-item .r2 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: #78828f;
+  flex-wrap: wrap;
+}
+.drawer .draft-item .badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  background: #eef2f8;
+  color: #5b6472;
+}
+.drawer .draft-item .badge-saved { background: #e8f5ee; color: #177245; }
+.drawer .draft-item .badge-draft { background: #fdf0e3; color: #a15c00; }
+
+/* ---------- 模板库 ---------- */
+.drawer .lib-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+}
+.drawer .lib-head .spacer { flex: 1; }
+.drawer .lib-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  margin-bottom: 6px;
+  border: 1px solid #e8ecf3;
+  border-radius: 10px;
+  background: #fff;
+  transition: border-color .12s, box-shadow .12s, background .12s;
+}
+.drawer .lib-row:hover { border-color: #cfd9e8; background: #fafcff; box-shadow: 0 1px 3px rgba(16, 22, 34, .06); }
+.drawer .lib-row .info { flex: 1 1 auto; min-width: 0; }
+.drawer .lib-row .nm {
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drawer .lib-row .sub {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: #78828f;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.drawer .lib-row > .btn,
+.drawer .lib-row .lib-ops .btn {
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  border-radius: 7px;
+  flex: 0 0 auto;
+}
+.drawer .lib-row .lib-ops { display: flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+
+/* ---------- 单据检查面板 ---------- */
+.check-panel {
+  width: 392px;
+  padding: 0;
+  border: 1px solid #e4e9f1;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 18px 48px rgba(16, 22, 34, .18);
+  overflow: hidden;
+}
+.check-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  border-bottom: 1px solid #eef1f6;
+  background: #fbfcfe;
+  font-size: 13px;
+  font-weight: 600;
+  color: #1f2937;
+}
+.check-head .check-sum {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 400;
+  color: #78828f;
+}
+.check-body { padding: 10px 12px 12px; max-height: 58vh; overflow: auto; }
+.check-group {
+  margin: 10px 0 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #9aa3b2;
+  letter-spacing: .6px;
+}
+.check-group:first-child { margin-top: 2px; }
+.check-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 10px;
+  margin-bottom: 5px;
+  border: 1px solid #eef1f6;
+  border-radius: 9px;
+  background: #fff;
+  text-align: left;
+  font-size: 12.5px;
+  color: #374151;
+  cursor: pointer;
+  transition: background .12s, border-color .12s;
+}
+.check-item:hover { background: #f7f9fd; border-color: #dfe6f1; }
+.check-item .dot { width: 7px; height: 7px; border-radius: 50%; margin-top: 5px; flex: 0 0 auto; }
+.check-item .where { display: block; margin-top: 2px; font-size: 11px; color: #9aa3b2; }
+.check-empty { padding: 28px 12px; text-align: center; font-size: 13px; color: #177245; }
+.check-empty .big { display: block; font-size: 28px; margin-bottom: 6px; }
+
+/* ---------- 资料库 5 页签：去掉图标，避免文字被截断 ---------- */
+.drawer .seg-tabs.seg-5 button { gap: 4px; padding: 0 4px; font-size: 11.5px; }
+.drawer .seg-tabs.seg-5 .ico { display: none; }
+.drawer .seg-tabs.seg-5 .lb { white-space: nowrap; overflow: visible; }
+.drawer .seg-tabs.seg-5 .cnt { min-width: 16px; padding: 0 5px; font-size: 10.5px; }
+
+/* ---------- 检查面板：留白与底栏 ---------- */
+.check-panel .check-head .close,
+.check-panel .check-head .btn { width: 26px; height: 26px; padding: 0; border-radius: 7px; font-size: 12px; display: inline-flex; align-items: center; justify-content: center; }
+.check-panel .check-body { min-height: 128px; display: block; }
+.check-panel .check-foot { padding: 10px 14px; display: flex; align-items: center; gap: 10px; }
+.check-panel .check-foot .btn { height: 30px; padding: 0 12px; font-size: 12.5px; border-radius: 8px; }
+.check-panel:has(.check-empty) .check-foot .hint { display: none; }
+.check-panel:has(.check-empty) .check-foot { justify-content: flex-end; }
+
