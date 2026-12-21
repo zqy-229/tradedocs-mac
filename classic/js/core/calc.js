@@ -39,7 +39,13 @@ export function recalcDoc(doc) {
     it.ctns = num(it.ctns);
     it.nw = num(it.nw);
     it.gw = num(it.gw);
-    it.meas = num(it.meas);
+    // cm 模式：体积 = 长×宽×高 / 1,000,000（cm→m³），这样合计才有数
+    if (it.measUnit === 'cm') {
+      const L = num(it.ctnL), W = num(it.ctnW), H = num(it.ctnH);
+      it.meas = (L > 0 && W > 0 && H > 0) ? round(L * W * H / 1000000, 6) : 0;
+    } else {
+      it.meas = num(it.meas);
+    }
 
     const ctns = it.ctns || 0;
     const mult = ctns || 1;   // 箱数留空时该行按「每箱值 × 1」计

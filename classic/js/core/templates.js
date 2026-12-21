@@ -816,7 +816,7 @@ export const WEIGHT_UNITS = ['kg', 'g', 'ton', 'lb', 'oz'];
 export const DEFAULT_WEIGHT_UNIT = 'kg';
 
 /** 体积单位（默认 m³ —— 海运报价最常用） */
-export const MEAS_UNITS = ['m³', 'cbm', 'ft³', 'L'];
+export const MEAS_UNITS = ['m³', 'cbm', 'ft³', 'L', 'cm'];
 export const DEFAULT_MEAS_UNIT = 'm³';
 
 /** 包装单位（默认 ctn 纸箱 —— 出口装箱最常用） */
@@ -826,7 +826,7 @@ export const DEFAULT_PACK_UNIT = 'ctn';
 /** 常用单位中文说明（下拉里带出来，降低理解成本） */
 export const UNIT_CN = {
   pc: '个', pcs: '个', set: '套', pair: '对', ctn: '纸箱', box: '盒/箱',
-  bag: '袋', kg: '千克', g: '克', ton: '吨', lb: '磅', oz: '盎司',
+  bag: '袋', kg: '千克', g: '克', ton: '吨', lb: '磅', oz: '盎司', cm: '长×宽×高',
   m: '米', 'm²': '平方米', 'm³': '立方米', cbm: '立方米', 'ft³': '立方英尺',
   L: '升', roll: '卷', drum: '桶', case: '木箱', pallet: '托盘', bale: '包',
 };

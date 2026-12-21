@@ -67,10 +67,15 @@ function partyLines(p, L = {}) {
 }
 
 /** 印章尺寸/位置：custom 由用户在表单里调，存到单据上 */
-function stampSizePx(doc) {
+function stampScaleOf(doc) {
+  // 优先用「自己填的百分比」，没有就退回旧的比例字段
+  const pct = Number(doc && doc.stampScalePercent);
+  if (Number.isFinite(pct) && pct > 0) return Math.min(5, Math.max(0.1, pct / 100));
   const s = Number(doc && doc.stampScale);
-  const scale = Number.isFinite(s) && s > 0 ? Math.min(2, Math.max(0.4, s)) : 1;
-  return Math.round(96 * scale);
+  return Number.isFinite(s) && s > 0 ? Math.min(5, Math.max(0.1, s)) : 1;
+}
+function stampSizePx(doc) {
+  return Math.round(96 * stampScaleOf(doc));
 }
 /** 手写签名的位移（拖动后存到 signDX / signDY） */
 function signInlineStyle(doc) {
@@ -79,14 +84,12 @@ function signInlineStyle(doc) {
   return (dx || dy) ? ` style="transform:translate(${dx}px,${dy}px);"` : '';
 }
 function stampInlineStyle(doc, basePx) {
-  // 基准尺寸（签署区 96 / 装箱单 84）× 用户选的缩放比例
-  const s = Number(doc && doc.stampScale);
-  const scale = Number.isFinite(s) && s > 0 ? Math.min(2, Math.max(0.4, s)) : 1;
-  const px = Math.round((basePx || 96) * scale);
+  // 基准尺寸（签署区 96 / 装箱单 84）× 用户填的百分比
+  const px = Math.round((basePx || 96) * stampScaleOf(doc));
   const dx = Number(doc && doc.stampDX) || 0;
   const dy = Number(doc && doc.stampDY) || 0;
   const move = (dx || dy) ? `transform:translate(${dx}px,${dy}px);` : '';
-  return ` style="width:${px}px;height:${px}px;${move}"`;
+  return ` style="width:${px}px;height:${px}px;max-width:${px}px;max-height:${px}px;object-fit:contain;cursor:grab;${move}"`;
 }
 function partyBox(title, p, L = {}) {
   return `<div class="party-box"><div class="ttl">${esc(title)}</div>${partyLines(p, L).join('') || '&nbsp;'}</div>`;
@@ -178,9 +181,12 @@ function renderHead(doc, tpl) {
     .map(([k, v]) => `<div class="meta-line"><span class="k">${esc(k)}</span><span class="v">${v}</span></div>`).join('');
   return `<div class="doc-head">
     ${doc.seller.logo ? `<img class="doc-logo" src="${doc.seller.logo}" alt="LOGO" />` : '<div class="doc-logo placeholder"></div>'}
-    <div class="doc-seller">
+    ${/* 抬头：默认详细（公司名 + 地址/联系人/电话/税号）；可切成简洁（只公司名 + 地址） */ ''}
+    <div class="doc-seller${doc.headerStyle === 'simple' ? ' cn-only' : ''}">
       <div class="cn">${esc(doc.seller.companyName || '')}</div>
-      ${partyLines(doc.seller, labels).slice(1).join('')}
+      ${doc.headerStyle === 'simple'
+        ? `<div class="addr">${esc([doc.seller.address, [doc.seller.city, doc.seller.state, doc.seller.zip].filter(Boolean).join(' '), doc.seller.country].filter(Boolean).join(', '))}</div>`
+        : partyLines(doc.seller, labels).slice(1).join('')}
     </div>
     <div class="doc-title-box">
       <div class="${titleClass}">${esc(title)}</div>
@@ -227,6 +233,14 @@ function renderPartiesBlock(doc, tpl) {
   const labels = tpl.label;
   const consigneeBox = separateConsigneeBox(doc, tpl);
 
+  // 金额类单据（报价 / PI / 合同 / CI）：左 FROM（卖方）、右 TO（买方）；银行信息统一放底部
+  if (docMeta(doc.type).mode === 'money') {
+    const fromBox = partyBox('FROM', doc.seller, labels);
+    const toBox = partyBox(labels.to, doc.buyer, labels);
+    const boxes = [fromBox, toBox, consigneeBox].filter(Boolean);
+    return `<div class="parties parties-fromto">${boxes.join('')}</div>`;
+  }
+
   // 收货人独立时两个框并排；否则买方框的标题合并成「买方 / 收货人」
   const buyerTitle = consigneeBox
     ? labels.to
@@ -265,9 +279,7 @@ function renderExportRefs(doc, tpl) {
   const tradeTerms = [doc.incoterms, doc.tradeTermsPlace || doc.loadingPort || doc.seller?.city]
     .filter(Boolean).join(' ');  // 不再兜底取卖方国家：新建单据是空白的，印出来也不该有"看起来已填好"的值
   const exportCountry = doc.countryOfExport || '';
-  const totalPkgs = doc.totals?.totalQty
-    ? `${qty(doc.totals.totalQty)} ${D_UNIT.pack} / ${w3(doc.totals.totalGw, wUnit)}`
-    : '';
+  // 「Total Packages / Weight」已按用户要求从所有单据移除（保留 qty/w3 供其它位置使用）
 
   const cells = [
     [labels.poNo, doc.poNo],
@@ -276,9 +288,8 @@ function renderExportRefs(doc, tpl) {
     [labels.shippingMethod, doc.shippingMethod],
     [labels.countryOfExport, exportCountry],
     [labels.countryOfOrigin, doc.countryOfOrigin],
-    [labels.tradeTerms, tradeTerms],
+    // 用户要求：Trade Terms 这一格不再印（所有单据）
     [labels.reasonForExport, doc.reasonForExport],
-    [labels.totalPackages, totalPkgs],
   ].filter(([, v]) => String(v || '').trim());
 
   if (!cells.length) return '';
@@ -583,6 +594,11 @@ function renderPlItems(doc, tpl) {
         case 'nw':
           return `<td class="num">${num(it.nw)}</td>`;
         case 'meas':
+          // cm 模式：显示「长×宽×高 cm」（体积仍按公式算在合计里）
+          if (it.measUnit === 'cm') {
+            const L = num(it.ctnL), W = num(it.ctnW), H = num(it.ctnH);
+            return `<td class="num">${(L || W || H) ? `${L}×${W}×${H} cm` : ''}</td>`;
+          }
           return `<td class="num">${num(it.meas)}</td>`;
         default:
           return `<td>${esc(it[c.key] || '')}</td>`;
@@ -616,7 +632,7 @@ function renderPlItems(doc, tpl) {
         case 'qtyPcs': return `<td class="num">${qty(sums.pcs)}</td>`;
         case 'gw': return `<td class="num">${num(sums.gw)}</td>`;
         case 'nw': return `<td class="num">${num(sums.nw)}</td>`;
-        case 'meas': return `<td class="num">${num(sums.meas)}</td>`;
+        case 'meas': return (mi.measUnit === 'cm') ? '<td class="num"></td>' : `<td class="num">${num(sums.meas)}</td>`;
         default: return '<td></td>';
       }
     }).join('');
@@ -746,6 +762,8 @@ function renderPlTerms(doc, tpl) {
   //    原产国 / 付款方式 / 交货期 / 包装方式 / 唛头 / 卖方信息 这 6 条标准栏目就全没了
   //    （用户反馈：「我在装箱单页面一输入条款备注，结果这的数据就没了」）。
   const extraLines = String(doc.terms || '').split('\n').map((x) => x.trim()).filter(Boolean);
+  // 备注（doc.remarks）也要印：单列一条「REMARKS」，排在用户条款之后
+  const remarkLines = String(doc.remarks || '').split('\n').map((x) => x.trim()).filter(Boolean);
 
   return `<div class="pl-terms">
     ${rows.map(([k, v], i) => `<div class="pl-term">
@@ -755,6 +773,7 @@ function renderPlTerms(doc, tpl) {
       ? `<div class="pl-bank">${bankLines.map((x) => esc(x)).join('<br>')}</div>`
       : ''}</span>
     </div>`).join('')}
+    ${remarkLines.map((line, j) => `<div class="pl-term pl-term-extra"><span class="no">${rows.length + extraLines.length + j + 1}.</span><span class="body"><b>REMARKS:</b> ${esc(line)}</span></div>`).join('')}
     ${extraLines.map((line, i) => {
     const m = /^\s*(\d+)[.、)]\s*(.*)$/.exec(line);
     const body = m ? m[2] : line;
@@ -844,6 +863,10 @@ function renderItems(doc, tpl) {
         case 'gw':
           return `<td class="num">${w3(it[c.key], it.weightUnit)}</td>`;
         case 'meas':
+          if (it.measUnit === 'cm') {
+            const L = num(it.ctnL), W = num(it.ctnW), H = num(it.ctnH);
+            return `<td class="num">${(L || W || H) ? `${L}×${W}×${H} cm` : ''}</td>`;
+          }
           return `<td class="num">${v4(it[c.key], it.measUnit)}</td>`;
         default:
           return `<td>${esc(it[c.key] || '')}</td>`;
@@ -974,7 +997,7 @@ function renderSummary(doc, tpl) {
       <tr><td class="k">${esc(sum.totalCtn)}</td><td class="v">${qty(doc.totals.totalQty)} ${esc(D_UNIT.pack)}</td></tr>
       <tr><td class="k">${esc(sum.totalNw)}</td><td class="v">${w3(doc.totals.totalNw, wi.weightUnit)}</td></tr>
       <tr><td class="k">${esc(sum.totalGw)}</td><td class="v">${w3(doc.totals.totalGw, wi.weightUnit)}</td></tr>
-      <tr class="grand"><td class="k">${esc(sum.totalMeas)}</td><td class="v">${v4(doc.totals.totalMeas, mi.measUnit)}</td></tr>
+      <tr class="grand"><td class="k">${esc(sum.totalMeas)}</td><td class="v">${mi.measUnit === 'cm' ? '' : v4(doc.totals.totalMeas, mi.measUnit)}</td></tr>
     </table></div>`;
   }
   void labels;
@@ -1068,7 +1091,8 @@ function renderSections(doc, tpl) {
   const b = doc.bank || {};
   // 顶部「买方 + 银行」两栏里已经印过银行信息，文末就不再重复（全类型通用）
   const layoutNow = doc.partyLayout || DEFAULT_PARTY_LAYOUT[doc.type] || 'single';
-  const bankShownOnTop = layoutNow === 'split';
+  // 银行信息统一放单据底部（用户要求），顶部不再画
+  const bankShownOnTop = false;
   const mode = docMeta(doc.type).mode;
   const hasBank = !bankShownOnTop && mode !== 'packing' && mode !== 'bank'
     && [b.beneficiary, b.bankName, b.bankAddress, b.accountNo, b.swift, b.iban].some((v) => String(v || '').trim());
@@ -1178,18 +1202,20 @@ function renderFoot(doc, tpl) {
   };
   const note = noteMap[doc.type] || '';
   const validity = (doc.type === 'quotation' || doc.type === 'pi') && f.validityNote ? f.validityNote : '';
-  return `<div class="doc-foot">
-    <span>${esc([note, validity].filter(Boolean).join(' '))}</span>
-    <span>${esc(doc.seller.companyName || '')} · ${esc(doc.docNo || '')}</span>
-  </div>`;
+  // 客户要求：单据底部这排小字说明整块去掉
+  return '';
 }
 
 /** 金额大写行 */
 function renderWords(doc, tpl) {
   const meta = docMeta(doc.type);
   if (meta.mode === 'packing') return '';
-  if (!doc.totals.totalAmount) return '';
-  const words = amountInWords(doc.totals.totalAmount, doc.docLang, doc.currency);
+  // ⚠️ 大写金额必须跟「TOTAL / 总计」同一个数：用 grandTotal（含其它费用 / 运费 / 税 / 折扣）
+  //   totalAmount 只是明细小计，用它会出现「总计 4 千万，大写却写 943.5」的 bug
+  const bag = Number(doc.totals.grandTotal);
+  const amount = Number.isFinite(bag) && bag > 0 ? bag : doc.totals.totalAmount;
+  if (!amount) return '';
+  const words = amountInWords(amount, doc.docLang, doc.currency);
   return `<div class="words-line"><span class="k">${esc(tpl.sum.sayTotal)}:</span> <strong>${esc(words)}</strong></div>`;
 }
 
@@ -1359,9 +1385,9 @@ function renderBankSlip(doc, tpl) {
     ? (doc.bankSlip.disclaimer || '')
     : (L('bank_slip_disclaimer') || '本水单仅供参考，最终以银行实际到账为准。');
 
+  // 客户要求：水单底部免责小字去掉
   return `<div class="doc-root doc-bank" dir="${dir}" lang="${doc.docLang}">
     ${sections.join('')}
-    <div class="bs-note">${esc(foot)}</div>
   </div>`;
 }
 
@@ -2526,6 +2552,10 @@ export function renderStandaloneHtml(doc, extraCss = '', theme = 'blue') {
 
 /** 单据版式 CSS（预览与打印共用一份，保证一致） */
 export const PAPER_CSS = `
+.doc-seller.cn-only { display: block !important; text-align: left; }
+.doc-seller.cn-only .cn { font-size: 15px; font-weight: 700; }
+.doc-seller.cn-only .addr { margin-top: 2px; font-size: 10px; color: var(--doc-ink-2); line-height: 1.45; }
+
 .doc-prepared { margin-top: 10px; font-size: 10.5px; color: var(--doc-ink-soft); text-align: right; }
 .sign-block-right .sig-text { margin: 0; text-align: left; font-size: 10.5px; line-height: 1.55; color: var(--doc-ink); }
 
@@ -2747,6 +2777,9 @@ table.doc-table tbody tr:nth-child(even) td { background: #fafbfd; }
 table.doc-table td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 table.doc-table td.ctr { text-align: center; }
 table.doc-table td.desc { white-space: pre-wrap; }
+/* 单元格保留手动输入的连续空格（可用空格微调位置） */
+table.doc-table td { white-space: pre-wrap; }
+table.doc-table td.num { white-space: pre-wrap; }
 table.doc-table .spec-lines { margin-top: 2px; font-size: 9.5px; color: var(--doc-ink-soft); line-height: 1.45; }
 table.doc-table .spec-lines.sample { margin-top: 3px; padding-top: 2px; border-top: 1px dotted var(--doc-line); color: var(--doc-ink); }
 table.doc-table .spec-note { margin-top: 2px; font-size: 9.5px; color: var(--doc-ink-2); font-style: italic; }

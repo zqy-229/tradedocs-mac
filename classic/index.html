@@ -14,6 +14,7 @@
   <link rel="icon" href="./icons/icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icons/icon-192.png" />
   <link rel="stylesheet" href="./css/app.css" />
+  <link rel="stylesheet" href="./css/ui-polish.css" />
 </head>
 <body>
   <!-- ================= 顶部导航 ================= -->
@@ -107,7 +108,6 @@
         <button class="btn btn-primary btn-sm" id="btnNew">＋ <span data-i18n="btn.new">新建</span></button>
         <button class="btn btn-sm" id="btnGenerate">🔗 <span data-i18n="gen.button">一键生成</span></button>
         <button class="btn btn-sm adv-only" id="btnDuplicate" title="复制成一张新的同类单据">⧉ <span data-i18n="btn.copy">复制单据</span></button>
-          <button class="btn btn-sm" id="btnExcel" hidden title="导出 Excel 表格（三张工作表：信息 / 明细 / 合计）">📊 Excel</button>
         <!-- 同类单据之间翻看：只有同类型有 2 张以上才出现，文案是「上一条 / 第 n/m 条 / 下一条」 -->
         <span class="doc-nav" id="docNav" hidden>
           <button class="doc-nav-btn" id="btnBack" title="上一条同类单据"><span class="ico">‹</span><span class="btn-label-back" data-i18n="btn.back">上一条</span></button>
@@ -173,7 +173,7 @@
     <span class="hint" id="langFixedHint" hidden style="font-size:11.5px;color:var(--c-text-mute);white-space:nowrap"></span>
         <button class="btn btn-sm" id="btnPrint">🖨 <span data-i18n="btn.print">打印</span>
         </button>
-        <!-- 导出 PDF（Word / Excel / CSV / HTML 暂时隐藏，代码保留，见 initExportMenu） -->
+        <!-- 导出 PDF / Excel（Word / CSV / HTML 暂时隐藏，代码保留，见 initExportMenu） -->
         <div class="export-group" id="exportGroup">
           <button class="btn btn-primary btn-sm" id="btnPdf" title="导出 PDF（矢量，发给客户）">⬇ <span data-i18n="btn.exportPdf">导出 PDF</span>
           </button>
@@ -182,11 +182,12 @@
             <div class="em-ttl" data-i18n="exp.title">导出为</div>
             <button type="button" data-exp="pdf"><span class="ico">📄</span><span class="tx"><b data-i18n="btn.exportPdf">导出 PDF</b><i data-i18n="exp.pdfDesc">矢量 PDF，发给客户用</i></span></button>
             <button type="button" data-exp="word" hidden><span class="ico">📝</span><span class="tx"><b data-i18n="exp.word">Word 文档</b><i data-i18n="exp.wordDesc">可编辑的 .docx</i></span></button>
-            <button type="button" data-exp="excel" hidden><span class="ico">📊</span><span class="tx"><b data-i18n="exp.excel">Excel 表格</b><i data-i18n="exp.excelDesc">三张工作表</i></span></button>
+            <button type="button" data-exp="excel" hidden><span class="ico">📊</span><span class="tx"><b data-i18n="exp.excel">Excel 表格</b><i data-i18n="exp.excelDesc">版式与 PDF 单据一致</i></span></button>
             <button type="button" data-exp="csv" hidden><span class="ico">📑</span><span class="tx"><b data-i18n="exp.csv">CSV 明细</b><i data-i18n="exp.csvDesc">纯产品明细</i></span></button>
             <button type="button" data-exp="html" hidden><span class="ico">🌐</span><span class="tx"><b data-i18n="exp.html">网页文件</b><i data-i18n="exp.htmlDesc">单个 HTML</i></span></button>
           </div>
         </div>
+        <button class="btn btn-sm" id="btnExcel" hidden title="导出 Excel（.xlsx，版式与 PDF 单据一致）">📊 <span data-i18n="btn.exportExcel">Excel</span></button>
         </div>
       </div>
       <div class="preview-scroll" id="previewScroll">

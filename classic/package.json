@@ -1,7 +1,7 @@
 {
   "name": "tradedocs",
   "productName": "外贸单证工作台",
-  "version": "1.10.9",
+  "version": "1.11.27",
   "description": "本地离线外贸单证工作台：报价单、形式发票 PI、销售合同、商业发票、装箱单",
   "author": "TradeDocs",
   "editionLabel": "经典版",
@@ -49,6 +49,7 @@
       "docs/*.md",
       "!js/test-smoke.js",
       "!**/*.map",
+      "!**/*.bak",
       "!tests/**",
       "!scripts/**",
       "!release/**",
@@ -74,7 +75,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "TradeDocs-${version}-激活版-x64.${ext}"
+      "artifactName": "TradeDocs-经典版-${version}-激活版-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -91,7 +92,7 @@
       "deleteAppDataOnUninstall": false
     },
     "portable": {
-      "artifactName": "TradeDocs-${version}-激活版-便携版.${ext}"
+      "artifactName": "TradeDocs-经典版-${version}-激活版-便携版.${ext}"
     },
     "mac": {
       "target": [

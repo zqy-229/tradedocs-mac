@@ -471,7 +471,8 @@ export function newDoc(type, opts = {}) {
     docNo: opts.number || '',
     date: today(),
     validUntil: type === 'quotation' || type === 'pi' ? addDays(today(), 30) : '',
-    incoterms: '',              // 新建留空：贸易术语不预填（表单里有下拉+示例提示）
+    headerStyle: 'full',    // 抬头样式：full 详细 / simple 简洁
+  incoterms: '',              // 新建留空：贸易术语不预填（表单里有下拉+示例提示）
     destination: '',
     loadingPort: '',
     leadTime: '',
@@ -812,6 +813,9 @@ export function migrateDoc(doc) {
   // 兜底会让每张新单都印出「原产国 CHINA」，看着像已经填好了。
   // 老数据没有状态字段（或为 null/undefined）：有编号的一律视为「已保存单据」，
   // 避免升级后老用户原来的单据突然变成草稿找不着
+  // 兼容老数据：运输方式以前存 Sea/Air/Land/Express/Multimodal，现在统一成 By Sea / By Air …
+  const SHIP_MAP = { Sea: 'By Sea', Air: 'By Air', Land: 'By Truck', Rail: 'By Rail', Express: 'By Express', Multimodal: 'By Sea' };
+  if (merged.shippingMethod && SHIP_MAP[merged.shippingMethod]) merged.shippingMethod = SHIP_MAP[merged.shippingMethod];
   const hasStatus = doc.status === 'draft' || doc.status === 'saved';
   if (!hasStatus) merged.status = merged.docNo ? 'saved' : 'draft';
   if (merged.status === 'saved' && !merged.savedAt) merged.savedAt = merged.updatedAt || Date.now();

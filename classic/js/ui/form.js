@@ -21,6 +21,7 @@ import {
   TEMPLATES, DOC_LANGS, getTemplate, tableLabels, langOptionLabel,
 } from '../core/templates.js';
 import { t } from '../core/i18n.js';
+import { allowedSections, hasPartySections, hasItemsSection } from '../core/section-matrix.js';
 import * as toast from './toast.js';
 import { openModal, confirmModal, promptModal } from './modal.js';
 import { openSuggest, closeSuggest, bindSuggestKeys } from './autofill.js';
@@ -35,7 +36,7 @@ const BASE_FIELDS = [
   { key: 'validUntil', label: 'f.validUntil', type: 'date', span: 1, show: (d) => d.type === 'quotation' || d.type === 'pi' },
   // 固定格式单据（报关单 / 提单 / 水单）只给中文 / 英文 —— 栏目名是中英对照，切别的语言没用
   { key: 'docLang', label: 'f.lang', type: 'select', span: 1, tip: 'tip.docLang', options: () => docLangChoices(state.doc && state.doc.type).map((l) => ({ value: l.code, label: langOptionLabel(l) })), rerender: true },
-  { key: 'incoterms', label: 'f.incoterms', type: 'select', span: 1, tip: 'tip.incoterms', show: (d) => d.type !== 'declaration_elements', options: () => incotermsList().map((v) => ({ value: v, label: INCOTERMS_CN[v] ? `${v} — ${INCOTERMS_CN[v]}` : v })) },
+  { key: 'incoterms', label: 'f.incoterms', type: 'select', span: 1, rerender: true, tip: 'tip.incoterms', show: (d) => d.type !== 'declaration_elements', options: () => incotermsList().map((v) => ({ value: v, label: INCOTERMS_CN[v] ? `${v} — ${INCOTERMS_CN[v]}` : v })) },
   { key: 'destination', label: 'f.destination', type: 'text', span: 1, tip: 'tip.destination', list: true, show: (d) => d.type !== 'declaration_elements' },
   { key: 'loadingPort', label: 'f.loadingPort', type: 'text', span: 1, list: true, show: (d) => d.type !== 'declaration_elements' },
   { key: 'leadTime', label: 'f.leadTime', type: 'text', span: 1, tip: 'tip.leadTime', list: true, show: (d) => d.type !== 'declaration_elements' },
@@ -52,6 +53,10 @@ const BASE_FIELDS = [
   // 原产国：只有报关单 / 产地证会把它印到单据上，其它单据不再摆空格
   { key: 'countryOfOrigin', label: 'f.origin', type: 'text', span: 1, show: (d) => ['customs_declaration', 'certificate_of_origin', 'declaration_elements'].includes(d.type) },
   { key: 'titleOverride', label: 'f.title', type: 'text', span: 2, placeholder: () => '', show: (d) => d.type !== 'declaration_elements' },
+  // 抬头样式：详细（公司名 + 地址/联系人/电话/税号）/ 简洁（只公司名 + 地址）
+  { key: 'headerStyle', label: '抬头样式', type: 'select', span: 1, show: (d) => d.type !== 'declaration_elements' && d.type !== 'bank',
+    options: [{ value: 'full', label: '详细（公司名 + 地址 + 电话/税号）' }, { value: 'simple', label: '简洁（只公司名 + 地址）' }],
+    tip: '影响单据顶部抬头印多少公司信息' },
   // 报关单第「合同协议号」栏
   { key: 'contractNo', label: 'f.contractNo', type: 'text', span: 1, show: (d) => d.type === 'customs_declaration' },
   // 装箱单第 3 栏 DELIVERY TIME 会带生产周期
@@ -566,6 +571,21 @@ function renderBankSlipForm(host, doc, onRefreshPreview) {
     if (onRefreshPreview) onRefreshPreview();
   };
   /* 列顺序前移：把该列在自己前面那列之前 */
+  // 明细表分页控制
+  host.querySelectorAll('[data-act="items-prev"], [data-act="items-next"], [data-act="items-all"], [data-act="items-page"]').forEach((b) => {
+    b.onclick = (e) => {
+      e.preventDefault();
+      const act = b.getAttribute('data-act');
+      const total = (state.doc && state.doc.items ? state.doc.items.length : 0);
+      const pages = Math.max(1, Math.ceil(total / 40));
+      if (act === 'items-prev') state._itemsPage = Math.max(0, (Number(state._itemsPage) || 0) - 1);
+      else if (act === 'items-next') state._itemsPage = Math.min(pages - 1, (Number(state._itemsPage) || 0) + 1);
+      else if (act === 'items-all') state._itemsShowAll = true;
+      else if (act === 'items-page') state._itemsShowAll = false;
+      try { renderForm(host, state._refreshPreview); } catch (err) { /* 忽略 */ }
+    };
+  });
+
   host.querySelectorAll('[data-colup]').forEach((b) => {
     b.onclick = (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -726,10 +746,8 @@ export function renderForm(host, onRefreshPreview) {
 
       ${doc.seller.stamp ? `<label class="stamp-size" style="display:inline-flex;align-items:center;gap:5px;font-size:12px">
         印章大小
-        <select data-bind="stampScale" style="width:auto;padding:3px 8px;font-size:12px">
-          ${[[0.6, '60%'], [0.8, '80%'], [1, '100% 标准'], [1.2, '120%'], [1.4, '140%'], [1.7, '170%']]
-            .map(([v, label]) => `<option value="${v}"${String(Number(doc.stampScale) || 1) === String(v) ? ' selected' : ''}>${label}</option>`).join('')}
-        </select></label>` : ''}
+        <input type="number" min="10" max="500" step="5" data-bind="stampScalePercent" data-cast="number" data-rerender="1" data-change="1"
+              value="${Number(doc.stampScalePercent) || Math.round((Number(doc.stampScale) || 1) * 100)}" style="width:82px;padding:3px 6px;font-size:12px" title="印章大小百分比，10 ~ 500" /> %</label>` : ''}
       ${doc.seller.stamp ? `<span class="stamp-move" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;margin-left:6px">
         位置 <span class="hint" style="margin-right:2px">（右边预览里直接拖印章）</span>
         <span class="hint" id="stampOffsetLabel" style="color:var(--c-text-mute);min-width:56px;display:inline-block">${Number(doc.stampDX) || 0}, ${Number(doc.stampDY) || 0}</span>
@@ -807,11 +825,11 @@ export function renderForm(host, onRefreshPreview) {
       { key: 'awbNo', label: 'f.awbNo', span: 1 },
       { key: 'shippingMethod', label: 'f.shippingMethod', type: 'select', span: 1, options: () => [
         { value: '', label: '（未指定）' },
-        { value: 'Sea', label: 'Sea 海运' },
-        { value: 'Air', label: 'Air 空运' },
-        { value: 'Express', label: 'Express 快递' },
-        { value: 'Land', label: 'Land 陆运' },
-        { value: 'Multimodal', label: 'Multimodal 多式联运' },
+        { value: 'By Sea', label: 'By Sea — 海运' },
+        { value: 'By Air', label: 'By Air — 空运' },
+        { value: 'By Rail', label: 'By Rail — 铁路运输' },
+        { value: 'By Truck', label: 'By Truck — 卡车运输' },
+        { value: 'By Express', label: 'By Express — 快递运输' },
       ] },
       { key: 'countryOfExport', label: 'f.countryOfExport', span: 1, tip: '留空会自动用卖方所在国家' },
       { key: 'reasonForExport', label: 'f.reasonForExport', type: 'select', span: 1, options: () => [
@@ -1209,14 +1227,37 @@ const DEFAULT_LAYOUT = { quotation: 'split', pi: 'split', contract: 'split', ci:
     const itemsCard = host.querySelector('[data-section="items"]');
     const bar = document.createElement('div');
     bar.className = 'form-view-bar';
+    const allow = allowedSections(doc.type);
+    const showPartyTab = hasPartySections(doc.type);
+    const showItemsTab = hasItemsSection(doc.type);
+    // 视图被隐藏时回落到「单据信息」
+    const effView = (view === 'party' && !showPartyTab) || (view === 'items' && !showItemsTab) ? 'doc' : view;
+    const partyTabHtml = showPartyTab
+      ? `<button type="button" class="fv-btn${effView === 'party' ? ' active' : ''}" data-formview="party">👤 买卖双方与银行</button>`
+      : '';
+    const itemsTabHtml = showItemsTab
+      ? `<button type="button" class="fv-btn${effView === 'items' ? ' active' : ''}" data-formview="items">📦 商品明细 <span class="fv-n">${(doc.items || []).length}</span></button>`
+      : '';
     bar.innerHTML = `
-      <button type="button" class="fv-btn${view === 'doc' ? ' active' : ''}" data-formview="doc">📋 单据信息</button>
-      <button type="button" class="fv-btn${view === 'party' ? ' active' : ''}" data-formview="party">👤 买卖双方与银行</button>
-      <button type="button" class="fv-btn${view === 'items' ? ' active' : ''}" data-formview="items">📦 商品明细 <span class="fv-n">${(doc.items || []).length}</span></button>`;
-    host.insertBefore(bar, host.firstChild);
+      <button type="button" class="fv-btn${effView === 'doc' ? ' active' : ''}" data-formview="doc">📋 单据信息</button>
+      ${partyTabHtml}
+      ${itemsTabHtml}`;
+    // 只有一个页签（没有买卖双方/明细页）时，不显示切换条
+    const tabCount = 1 + (showPartyTab ? 1 : 0) + (showItemsTab ? 1 : 0);
+    if (tabCount > 1) host.insertBefore(bar, host.firstChild);
+    // 按单据类型隐藏无关区块（矩阵见 core/section-matrix.js）
+    const HIDEABLE = ['seller', 'buyer', 'pricing', 'cols', 'logistics', 'terms', 'bank', 'quotationSign', 'contractSign'];
+    [...host.querySelectorAll('section.card')].forEach((c) => {
+      const key = c.getAttribute('data-section');
+      if (!HIDEABLE.includes(key)) return;
+      if (allow.includes(key)) return;
+      c.style.display = 'none';
+      c.setAttribute('data-hidden', '1');
+    });
+
     // 三个视图：单据信息 / 买卖双方与银行 / 商品明细
     const PARTY_KEYS = ['seller', 'buyer', 'bank'];
-    const partyCards = [...host.querySelectorAll('section.card')].filter((c) => PARTY_KEYS.includes(c.getAttribute('data-section')));
+    const partyCards = [...host.querySelectorAll('section.card')].filter((c) => PARTY_KEYS.includes(c.getAttribute('data-section')) && !c.hasAttribute('data-hidden'));
     const hideAll = (keep) => {
       [...host.children].forEach((el) => {
         if (el === bar) return;
@@ -1421,7 +1462,15 @@ function renderItemsSection(doc) {
     return `<th class="${c.cls}"${tip}>${esc(lbText)}</th>`;
   }).join('') + `<th class="col-tools">${t('items.tools')}</th>`;
 
-  const rows = doc.items.map((it, i) => itemRowHtml(it, i, doc, cols)).join('');
+  // 性能：分页渲染（每页 40 行），行号仍按真实序号，翻页不丢绑定
+  const PAGE = 40;
+  const total = doc.items.length;
+  const showAll = !!state._itemsShowAll;
+  const pages = Math.max(1, Math.ceil(total / PAGE));
+  const page = Math.min(Math.max(0, Number(state._itemsPage) || 0), pages - 1);
+  const start = showAll ? 0 : page * PAGE;
+  const end = showAll ? total : Math.min(total, start + PAGE);
+  const rows = doc.items.slice(start, end).map((it, k) => itemRowHtml(it, start + k, doc, cols)).join('');
 
   const totals = meta.mode === 'packing'
     ? `<div class="items-total">
@@ -1472,10 +1521,23 @@ function renderItemsSection(doc) {
     </div>`;
   }
 
+  // 分页条：行数超过一页才出现
+  const moreBar = total > PAGE && !showAll
+    ? `<div class="items-more">
+        <button type="button" class="btn btn-sm" data-act="items-prev" ${page === 0 ? 'disabled' : ''}>‹ 上一页</button>
+        <span class="hint">第 ${page + 1} / ${pages} 页（共 ${total} 行，当前显示 ${start + 1}-${end}）</span>
+        <button type="button" class="btn btn-sm" data-act="items-next" ${page >= pages - 1 ? 'disabled' : ''}>下一页 ›</button>
+        <button type="button" class="btn btn-sm" data-act="items-all">显示全部 ${total} 行</button>
+      </div>`
+    : (showAll && total > PAGE
+      ? `<div class="items-more"><span class="hint">已显示全部 ${total} 行（行数多时可能变慢）</span>
+          <button type="button" class="btn btn-sm" data-act="items-page">回到分页</button></div>`
+      : '');
+
   return `<section class="items-wrap${state.itemsCompact ? ' compact' : ''}" data-section="items">${head}
     ${mergeBar}
     <div class="items-scroll"><table class="item-table"><thead><tr>${th}</tr></thead>
-    <tbody id="itemBody">${rows}</tbody></table></div>${totals}</section>`;
+    <tbody id="itemBody">${rows}</tbody></table></div>${moreBar}${totals}</section>`;
 }
 
 /**
@@ -1605,13 +1667,18 @@ function itemRowHtml(it, i, doc, cols) {
           c.key === 'marks'
             ? `<textarea data-bind="items.${i}.marks" rows="2" style="width:100%">${esc(it.marks || '')}</textarea>`
             : `<input type="text" data-bind="items.${i}.domesticSource" value="${esc(it.domesticSource || '')}" />`)}</td>`;
-      case 'meas':
-        // 体积 + 体积单位（默认 m³）
+      case 'meas': {
+        const isCm = (it.measUnit || DEFAULT_MEAS_UNIT) === 'cm';
+        // cm 模式：填 长 / 宽 / 高（cm），体积按公式自动算（L×W×H÷1,000,000 m³）
+        const cmInputs = isCm
+          ? `<input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-cast="number" data-bind="items.${i}.ctnL" title="长（cm）" placeholder="长" value="${esc(it.ctnL || '')}" style="width:3.2em" />             <span style="padding:0 1px">×</span>             <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-cast="number" data-bind="items.${i}.ctnW" title="宽（cm）" placeholder="宽" value="${esc(it.ctnW || '')}" style="width:3.2em" />             <span style="padding:0 1px">×</span>             <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-cast="number" data-bind="items.${i}.ctnH" title="高（cm）" placeholder="高" value="${esc(it.ctnH || '')}" style="width:3.2em" />`
+          : `<input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-bind="items.${i}.meas" data-cast="number" title="${esc(tipFor('meas'))}" value="${esc(it.meas ?? '')}" />`;
         return `<td class="col-num">${field(lb,
-          `<div class="unit-pair">
-            <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-bind="items.${i}.meas" data-cast="number" title="${esc(tipFor('meas'))}" value="${esc(it.meas ?? '')}" />
+          `<div class="unit-pair"${isCm ? ' style="gap:2px"' : ''}>
+            ${cmInputs}
             <select data-bind="items.${i}.measUnit" title="体积单位">${MEAS_UNITS.map((u) => `<option value="${u}"${u === (it.measUnit || DEFAULT_MEAS_UNIT) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
           </div>`)}</td>`;
+      }
       default:
         return `<td class="${c.cls}">${field(lb,
           `<input type="text" data-bind="items.${i}.${c.key}" title="${esc(tipFor(c.key))}" value="${esc(it[c.key] || '')}" />`)}</td>`;
@@ -1802,7 +1869,7 @@ export function openItemSpecEditor(rowIndex, onDone) {
       { key: 'qty', label: 'f.qty', value: it.qty ?? '', type: 'number' },
       { key: 'unit', label: 'f.unit', value: it.unit || '' },
       { key: 'gw', label: 'f.totalGw', value: it.gw ?? '', type: 'number', tip: 'f.tipGwMeas' },
-      { key: 'meas', label: 'f.meas', value: it.meas ?? '', type: 'number' },
+      { key: 'meas', label: 'f.meas', value: it.meas ?? '', type: (it.measUnit === 'cm') ? 'text' : 'number' },
     ] : []),
     // 重量单位：单据上毛净重后面跟的 kg/lb 就是这个
     { key: 'weightUnit', label: 'f.weightUnit', type: 'select', value: it.weightUnit || 'kg',
@@ -1813,7 +1880,7 @@ export function openItemSpecEditor(rowIndex, onDone) {
       options: ['ctn', 'carton', 'pallet', 'bag', 'case', 'set'].map((v) => ({ value: v, label: v })),
       tip: 'f.tipPackUnit' },
     { key: 'measUnit', label: 'f.measUnit', type: 'select', value: it.measUnit || 'm³',
-      options: ['m³', 'cbm', 'cft'].map((v) => ({ value: v, label: v })),
+      options: ['m³', 'cbm', 'cft', 'cm'].map((v) => ({ value: v, label: v })),
       tip: 'f.tipMeasUnit' },
   ];
 
@@ -2032,6 +2099,13 @@ function bindFormEvents(host, onRefreshPreview) {
     const evt = (el.getAttribute('data-change') || el.tagName === 'SELECT') ? 'change' : 'input';
     el.addEventListener(evt, () => {
       handler();
+      // 体积单位切到 cm（或切回来）时重绘：输入框要在「数字 m³」和「文本 40×30×25」之间切换
+      if (/^items\.\d+\.measUnit$/.test(path)) {
+        renderForm(host, onRefreshPreview);
+        if (onRefreshPreview) onRefreshPreview();
+        scheduleAutosave();
+        return;
+      }
       if (el.getAttribute('data-rerender')) {
         renderForm(host, onRefreshPreview);
         if (onRefreshPreview) onRefreshPreview();

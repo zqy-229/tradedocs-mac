@@ -2486,3 +2486,19 @@ body.lic-locked #app { pointer-events: none; user-select: none; filter: blur(1px
 
 /* 单据底部：制单人落款 */
 .doc-prepared { margin-top: 10px; font-size: 10.5px; color: var(--doc-ink-soft); text-align: right; }
+
+/* 单元格保留手动输入的连续空格（用户要求：可用空格微调内容位置） */
+table.doc-table td { white-space: pre-wrap; }
+table.doc-table td.num { white-space: pre-wrap; }
+
+/* FROM / TO 两栏 + 关键信息横排（预览） */
+.parties.parties-fromto { display: flex; gap: 14px; align-items: flex-start; }
+.parties.parties-fromto .party-box { flex: 1 1 0; min-width: 0; }
+.info-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin: 8px 0 4px; font-size: 10.5px; line-height: 1.5; }
+.info-strip .is-k { font-weight: 700; }
+.info-strip .is-sep { color: #9aa3b2; }
+
+/* ===== 经典版抬头：简洁模式（只公司名 + 地址） ===== */
+.doc-seller.cn-only { display: block !important; text-align: left; }
+.doc-seller.cn-only .cn { font-size: 15px; font-weight: 700; }
+.doc-seller.cn-only .addr { margin-top: 2px; font-size: 10px; color: var(--doc-ink-2); line-height: 1.45; }

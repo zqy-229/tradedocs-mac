@@ -103,6 +103,7 @@ const DICT = {
     'btn.saveItem': '保存',
     'btn.saved': '已保存',
     'btn.exportPdf': '导出 PDF',
+    'btn.exportExcel': 'Excel',
     /* 多格式导出 */
     'exp.button': '导出',
     'exp.more': '更多格式',
@@ -110,7 +111,7 @@ const DICT = {
     'exp.word': 'Word 文档',
     'exp.wordDesc': '可编辑的 .doc，改完条款再发客户',
     'exp.excel': 'Excel 表格',
-    'exp.excelDesc': '.xlsx，含「单据信息 / 产品明细 / 合计与条款」三张表',
+    'exp.excelDesc': '版式与 PDF 单据一致，另附明细/合计数据表',
     'exp.csv': 'CSV 明细',
     'exp.csvDesc': '纯产品明细，方便导入其它系统',
     'exp.pdfDesc': '矢量 PDF，发给客户用',
@@ -689,6 +690,7 @@ const DICT = {
     'btn.saveItem': 'Save',
     'btn.saved': 'Saved',
     'btn.exportPdf': 'Export PDF',
+    'btn.exportExcel': 'Excel',
     /* Multi-format export */
     'exp.button': 'Export',
     'exp.more': 'More formats',
@@ -696,7 +698,7 @@ const DICT = {
     'exp.word': 'Word document',
     'exp.wordDesc': 'Editable .doc — tweak terms then send to the customer',
     'exp.excel': 'Excel workbook',
-    'exp.excelDesc': '.xlsx with 3 sheets: info / line items / totals & terms',
+    'exp.excelDesc': 'Same layout as the PDF, plus line-item / totals data sheets',
     'exp.csv': 'CSV line items',
     'exp.csvDesc': 'Plain line items, easy to import elsewhere',
     'exp.pdfDesc': 'Vector PDF, for sending to customers',

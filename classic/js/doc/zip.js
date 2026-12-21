@@ -52,7 +52,8 @@ export async function makeZip(files, mime = 'application/zip') {
 
   for (const f of files) {
     const nameBytes = enc.encode(f.name);
-    const raw = enc.encode(f.text);
+    // 图片等二进制用 f.bytes（Uint8Array），文本仍走 f.text
+    const raw = f.bytes instanceof Uint8Array ? f.bytes : enc.encode(f.text);
     const crc = crc32(raw);
     const { data, method } = await deflateRaw(raw);
 

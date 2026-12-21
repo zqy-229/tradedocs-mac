@@ -8,8 +8,8 @@
  *    排查「装了新版怎么还是旧界面」这类问题时非常有用。
  * ============================================================= */
 
-export const APP_VERSION = '1.10.9';
-export const BUILD_DATE = '2026-11-21';
+export const APP_VERSION = '1.11.27';
+export const BUILD_DATE = '2026-12-17';
 
 import { esc, clone, bytes, timeAgo, today } from './core/util.js';
 import * as db from './core/db.js';
@@ -21,6 +21,7 @@ import { recalcDoc } from './core/calc.js';
 import { fillSample } from './core/sample.js';
 import { validateDoc, countByLevel, summaryText } from './core/validate.js';
 import * as store from './core/store.js';
+import * as sync from './core/sync.js';
 import { state, on, emit, DOC_STATUS } from './core/store.js';
 import * as toast from './ui/toast.js';
 import { initLicense, openActivateDialog, currentStatus as licStatusNow } from './ui/activate.js';
@@ -641,7 +642,7 @@ function initViewShortcuts() {
  * 只是暂时从界面上隐藏，后续要放出来时把 EXPORT_HIDDEN 改空即可。
  * 这样「暂时隐藏」不会变成「删掉了找不回来」。
  */
-const EXPORT_HIDDEN = ['word', 'csv', 'html'];   // Excel 已开放（各种单据都能导出 xlsx）
+const EXPORT_HIDDEN = ['excel', 'word', 'csv', 'html'];   // Excel 暂时隐藏（用户要求，后续要放出来时删掉 'excel' 即可）
 
 /**
  * 导出菜单用 Popover API 渲染在 top layer：
@@ -720,8 +721,7 @@ function initExportMenu() {
       if (!state.doc) { toast.warn(t('msg.needDoc')); return; }
       try {
         btnExcel.disabled = true;
-        await exportAs(state.doc, 'excel');
-        toast.ok(t('exp.done') || '已导出 Excel', 2000);
+        await exportAs(state.doc, 'excel');   // 成功提示由 exportExcel 自己弹（这里不再重复弹）
       } catch (err) {
         console.error('Excel 导出失败', err);
         toast.err(`Excel 导出失败: ${err && err.message ? err.message : err}`);
@@ -1010,6 +1010,22 @@ let previewTimer = null;
 function updatePreview() {
   // 表单里聚焦某个区块时，用它把右侧对应的块高亮出来（见 flashPreview）
   state._flashPreview = flashPreview;
+  // 商品行多时（>=80）整张纸重建很贵：改成 180ms 合并，打字不再卡
+  const heavy = !!(state.doc && Array.isArray(state.doc.items) && state.doc.items.length >= 80);
+  if (heavy) {
+    if (previewTimer) clearTimeout(previewTimer);
+    const run = () => {
+      previewTimer = null;
+      renderPreview();
+      updateStatus();
+      updateSaveState('saving');
+    };
+    previewTimer = setTimeout(() => {
+      if (typeof requestIdleCallback === 'function') requestIdleCallback(run, { timeout: 260 });
+      else run();
+    }, 120);
+    return;
+  }
   if (previewRaf || previewTimer) return;
   previewRaf = requestAnimationFrame(() => {
     previewRaf = null;
@@ -1025,6 +1041,20 @@ function updatePreview() {
     updateStatus();
     updateSaveState('saving');
   }, 150);
+}
+
+/** 读用户选的文件并解析 JSON：先认类型，避免把 PDF 当 JSON 报「Unexpected token '%'」 */
+async function readJsonFile(file) {
+  const name = (file && file.name) || '';
+  if (name && !/\.json$/i.test(name)) {
+    throw new Error(`「${name}」不是 .json 备份文件。请在「导出」里生成 .json，再用它导入。`);
+  }
+  const text = await file.text();
+  const head = String(text).trimStart().slice(0, 8);
+  if (!head) throw new Error('文件是空的。');
+  if (head.startsWith('%PDF')) throw new Error('这是 PDF 文件，不是备份文件（.json）。');
+  if (head.startsWith('<')) throw new Error('这是 HTML/XML 文件，不是备份文件（.json）。');
+  return JSON.parse(text);
 }
 
 function renderPreview() {
@@ -2036,7 +2066,7 @@ function renderLibraryDrawer() {
   /* --- 客户库 --- */
   const cHost = $('libCustomers');
   cHost.innerHTML = state.customers.length
-    ? state.customers.map((c) => `<div class="lib-row">
+    ? state.customers.slice(0, Number(state._custLimit) || 60).map((c) => `<div class="lib-row">
         <div class="info"><div class="nm">${esc(c.name || c.companyName)}</div>
         <div class="sub">${esc([c.country, c.city, c.contact, c.tel].filter(Boolean).join(' · '))}</div></div>
         ${state.doc ? `<button class="btn btn-sm" data-usecus="${c.id}">${t('btn.apply')}</button>` : ''}
@@ -2070,7 +2100,7 @@ function renderLibraryDrawer() {
   /* --- 产品库 --- */
   const prHost = $('libProducts');
   prHost.innerHTML = state.products.length
-    ? state.products.map((p) => `<div class="lib-row">
+    ? state.products.slice(0, Number(state._prdLimit) || 60).map((p) => `<div class="lib-row">
         <div class="info"><div class="nm">${esc(p.name)}</div>
         <div class="sub">${esc([p.model, p.hsCode, p.unit, p.unitPrice !== undefined && p.unitPrice !== '' ? p.unitPrice : ''].filter(Boolean).join(' · '))}</div></div>
         ${state.doc ? `<button class="btn btn-sm" data-useprd="${p.id}">${t('btn.apply')}</button>` : ''}
@@ -2078,6 +2108,20 @@ function renderLibraryDrawer() {
         <button class="mini-btn danger" data-delprd="${p.id}" title="删除">✕</button>
       </div>`).join('')
     : `<div class="hint" style="font-size:12px;color:var(--c-text-mute);line-height:1.7">还没有产品。点右上「＋」新增，或在单据产品行填好后点「当前产品行」。</div>`;
+
+  // 产品库：加载更多
+  {
+    const shownN = prHost.querySelectorAll('.lib-row').length;
+    if (state.products.length > shownN && !prHost.querySelector('[data-more-prd]')) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'btn btn-sm';
+      b.setAttribute('data-more-prd', '1');
+      b.textContent = `加载更多产品（还剩 ${state.products.length - shownN} 条）`;
+      b.onclick = () => { state._prdLimit = (Number(state._prdLimit) || 60) + 60; renderLibraryDrawer(); };
+      prHost.appendChild(b);
+    }
+  }
 
   prHost.querySelectorAll('[data-useprd]').forEach((b) => b.addEventListener('click', () => {
     const row = state.products.find((p) => p.id === b.getAttribute('data-useprd'));
@@ -2295,6 +2339,183 @@ function flashPreview(key) {
 }
 
 /* ============================ 设置弹层 ============================ */
+/* ---------------- 跨电脑同步：导出面板 / 导入预览 ---------------- */
+
+/** 导出面板：按单据类型分组，可折叠、可整组勾选 */
+function buildDocPicker(body) {
+  const list = body.querySelector('#expDocList');
+  if (!list) return;
+  const docs = (store.state.docs || []).slice();
+  list.textContent = '';
+  if (!docs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'hint'; empty.textContent = '还没有单据';
+    list.appendChild(empty); return;
+  }
+  const groups = new Map();
+  docs.forEach(function (d) {
+    if (!groups.has(d.type)) groups.set(d.type, []);
+    groups.get(d.type).push(d);
+  });
+  groups.forEach(function (arr, type) {
+    const box = document.createElement('details');
+    box.style.cssText = 'border-bottom:1px solid #eef2f8;padding:2px 0';
+    const sum = document.createElement('summary');
+    sum.style.cssText = 'display:flex;align-items:center;gap:6px;cursor:pointer;padding:4px 0;font-size:12.5px';
+    const gcb = document.createElement('input');
+    gcb.type = 'checkbox'; gcb.setAttribute('data-exp-grp', type);
+    gcb.onclick = function (ev) {
+      ev.stopPropagation(); box.open = true;
+      box.querySelectorAll('[data-exp-doc]').forEach(function (x) { x.checked = gcb.checked; });
+    };
+    const name = document.createElement('b');
+    name.textContent = t('doc.' + type);
+    const cnt = document.createElement('span');
+    cnt.style.color = '#94a3b8'; cnt.textContent = '(' + arr.length + ')';
+    sum.appendChild(gcb); sum.appendChild(name); sum.appendChild(cnt);
+    box.appendChild(sum);
+    arr.forEach(function (d) {
+      const lab = document.createElement('label');
+      lab.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 0 3px 22px;font-size:12.5px';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.setAttribute('data-exp-doc', d.id);
+      const no = document.createElement('b');
+      no.textContent = d.docNo || '(无号)';
+      const who = document.createElement('span');
+      who.style.color = '#94a3b8';
+      who.textContent = (d.buyer && (d.buyer.companyName || d.buyer.name)) || '';
+      const dt = document.createElement('span');
+      dt.style.cssText = 'margin-left:auto;color:#94a3b8';
+      dt.textContent = String(d.date || '').slice(0, 10);
+      lab.appendChild(cb); lab.appendChild(no); lab.appendChild(who); lab.appendChild(dt);
+      box.appendChild(lab);
+    });
+    list.appendChild(box);
+  });
+  const all = function (on) {
+    body.querySelectorAll('[data-exp-type]').forEach(function (x) { x.checked = on; });
+    body.querySelectorAll('[data-exp-doc]').forEach(function (x) { x.checked = on; });
+    body.querySelectorAll('[data-exp-grp]').forEach(function (x) { x.checked = on; });
+  };
+  const bAll = body.querySelector('#expDocAll');
+  if (bAll) bAll.onclick = function () { all(true); };
+  const bNone = body.querySelector('#expDocNone');
+  if (bNone) bNone.onclick = function () { all(false); };
+}
+
+function openExportPanel() {
+  const allTypes = [...new Set(store.state.docs.map((d) => d.type))];
+  const typeOptions = (allTypes.length ? allTypes : ['quotation'])
+    .map((tp) => {
+      const cnt = store.state.docs.filter((d) => d.type === tp).length;
+      return `<label class="chk" style="display:flex;align-items:center;gap:6px;font-size:12.5px">
+        <input type="checkbox" data-exp-type="${tp}" checked /> ${esc(t(`doc.${tp}`))} <span class="hint">${cnt}</span>
+      </label>`;
+    }).join('');
+
+  const customers = (store.state.customers || [])
+    .map((c) => `<option value="${esc(c.id)}">${esc(c.companyName || c.name || '(未命名)')}</option>`).join('');
+
+  const body = document.createElement('div');
+  body.innerHTML = `
+    <div class="hint" style="font-size:12.5px;color:var(--c-text-mute);margin-bottom:10px">
+      勾选要带走的单据类型；不勾「含资料库」时，客户 / 产品 / 条款 / 银行 / 常用公司 都不会进文件。
+    </div>
+    <div style="font-size:12.5px;font-weight:600;margin:8px 0 6px">单据类型</div>
+    <div style="display:grid;grid-template-columns:repeat(2,1fr);gap:6px 12px">${typeOptions}</div>
+        <div style="font-size:12.5px;font-weight:600;margin:12px 0 6px">指定单据（不勾 = 按上面的类型全导） <button type="button" class="btn btn-sm" id="expDocAll">全选</button> <button type="button" class="btn btn-sm" id="expDocNone">清空</button></div>
+    <div id="expDocList" style="max-height:210px;overflow:auto;border:1px solid #e6ecf5;border-radius:8px;padding:8px 10px"></div>
+    <div style="display:flex;gap:10px;margin:12px 0 0;flex-wrap:wrap">
+      <div class="field" style="flex:1 1 150px"><label>日期从</label><input type="date" id="expFrom" /></div>
+      <div class="field" style="flex:1 1 150px"><label>日期到</label><input type="date" id="expTo" /></div>
+      <div class="field" style="flex:1 1 200px"><label>只导出这个客户</label>
+        <select id="expCustomer"><option value="">全部客户</option>${customers}</select></div>
+    </div>
+    <label class="chk" style="display:flex;align-items:center;gap:6px;font-size:12.5px;margin-top:12px">
+      <input type="checkbox" id="expLibs" checked /> 含资料库（客户 / 产品 / 条款 / 银行 / 常用公司）
+    </label>`;
+
+  const footer = document.createElement('div');
+  const cancel = document.createElement('button');
+  cancel.className = 'btn'; cancel.textContent = t('btn.cancel');
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-primary'; ok.textContent = '导出';
+  footer.append(cancel, ok);
+
+  const ref = openModal({ title: '⬇ 选择性导出', body, footer, width: '560px' });
+  buildDocPicker(body);
+  cancel.onclick = () => ref.close();
+  ok.onclick = async () => {
+    const types = [...body.querySelectorAll('[data-exp-type]')].filter((x) => x.checked).map((x) => x.getAttribute('data-exp-type'));
+    const docIds = [...body.querySelectorAll('[data-exp-doc]')].filter((x) => x.checked).map((x) => x.getAttribute('data-exp-doc'));
+    if (!types.length && !docIds.length) { toast.warn('至少选一种单据类型，或勾选具体单据', 2400); return; }
+    const pkg = await sync.buildSelectivePackage({
+      types: docIds.length ? null : types,
+      docIds: docIds.length ? docIds : null,
+      from: body.querySelector('#expFrom').value,
+      to: body.querySelector('#expTo').value,
+      customerId: body.querySelector('#expCustomer').value,
+      includeLibraries: body.querySelector('#expLibs').checked,
+    });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    downloadJson(`tradedocs-share-${stamp}.json`, pkg);
+    ref.close();
+    toast.ok('已导出 ' + pkg.data.docs.length + ' 张单据', 2600);
+  };
+}
+
+async function openImportPreview(payload, fileName) {
+  const plan = await sync.analyzePackage(payload, sync.IMPORT_MODES.MERGE);
+  const s = plan.summary;
+  const dup = plan.duplicateDocNo || [];
+  const row = (k, v) => `<div style="display:flex;justify-content:space-between;font-size:13px;padding:6px 0;border-bottom:1px solid #f1f4f9"><span>${k}</span><b>${v}</b></div>`;
+  const body = document.createElement('div');
+  body.innerHTML = `
+    <div class="hint" style="font-size:12.5px;color:var(--c-text-mute);margin-bottom:8px">文件：${esc(fileName || '')}</div>
+    ${row('新增（本机没有）', s.add + ' 条')}
+    ${row('更新（对方更新）', s.update + ' 条')}
+    ${row('跳过（本机已有且不旧）', s.skip + ' 条')}
+    ${row('冲突（本机更新，已保留本机）', s.conflict + ' 条')}
+    ${dup.length ? `<div class="hint" style="margin-top:10px;font-size:12px;color:#a15c00">⚠ 有 ${dup.length} 张单号重复（不同单据），合并后会并存，建议之后改号：${dup.slice(0, 5).map((d) => esc(d.docNo)).join('、')}${dup.length > 5 ? '…' : ''}</div>` : ''}
+    <div style="margin-top:14px;font-size:12.5px;font-weight:600">导入方式</div>
+    <label class="chk" style="display:flex;gap:7px;align-items:flex-start;font-size:12.5px;margin-top:6px">
+      <input type="radio" name="impMode" value="add" /> <span><b>仅新增</b><br><span class="hint">本机已有的（同 id）一律不动，绝不覆盖</span></span>
+    </label>
+    <label class="chk" style="display:flex;gap:7px;align-items:flex-start;font-size:12.5px;margin-top:6px">
+      <input type="radio" name="impMode" value="merge" checked /> <span><b>合并</b>（推荐）<br><span class="hint">同一条以修改时间新的为准；两边各自新建的都保留</span></span>
+    </label>
+    <label class="chk" style="display:flex;gap:7px;align-items:flex-start;font-size:12.5px;margin-top:6px">
+      <input type="radio" name="impMode" value="replace" /> <span><b>覆盖</b><br><span class="hint">整体替换本机数据，仅用于换新电脑</span></span>
+    </label>`;
+
+  const footer = document.createElement('div');
+  const cancel = document.createElement('button');
+  cancel.className = 'btn'; cancel.textContent = t('btn.cancel');
+  const ok = document.createElement('button');
+  ok.className = 'btn btn-primary'; ok.textContent = '确认导入';
+  footer.append(cancel, ok);
+
+  const ref = openModal({ title: '⬆ 导入预览', body, footer, width: '560px' });
+  cancel.onclick = () => ref.close();
+  ok.onclick = async () => {
+    const mode = (body.querySelector('input[name=impMode]:checked') || {}).value || 'merge';
+    if (mode === 'replace') {
+      const yes = await confirmModal('覆盖会清掉本机现有数据，确定？', { danger: true });
+      if (!yes) return;
+    }
+    const snap = await sync.snapshotNow();
+    const planFinal = await sync.analyzePackage(payload, mode);
+    const stats = await sync.applyPackage(payload, planFinal);
+    window.__tdLastImportSnapshot = snap;
+    await store.refreshDocs();
+    await store.refreshLibraries();
+    await store.init();
+    renderAll();
+    ref.close();
+    toast.ok('导入完成：新增 ' + stats.add + '，更新 ' + stats.update + '，跳过 ' + stats.skip, 3600);
+  };
+}
+
 async function openSettings() {
   const body = document.createElement('div');
   const n = state.numbering;
@@ -2413,6 +2634,20 @@ async function openSettings() {
     </div>
 
     <div class="card" style="margin:0 0 12px">
+      <div class="card-head">🔄 跨电脑同步 <span class="hint" style="font-weight:400">导入不会覆盖本机已有单据</span></div>
+      <div class="card-body">
+        <div class="hint" style="font-size:12px;color:var(--c-text-mute);margin-bottom:9px">
+          换电脑 / 同事互传：导出时能只带需要的单据；导入前先预览「新增 / 更新 / 跳过 / 冲突」，确认后才写库，并自动留一份快照可一键撤销。
+        </div>
+        <div style="display:flex;gap:7px;flex-wrap:wrap">
+          <button class="btn btn-accent" id="setExportSel">⬇ 导出…（可选择）</button>
+          <button class="btn btn-primary" id="setImportMerge">⬆ 导入…（可合并）</button>
+          <button class="btn" id="setUndoSync" hidden>⟲ 撤销上次导入</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card" style="margin:0 0 12px">
       <div class="card-head">💾 ${t('set.backup')}</div>
       <div class="card-body">
         <div class="hint" style="font-size:12px;color:var(--c-text-mute);margin-bottom:9px">${t('set.backupHint')}</div>
@@ -2508,6 +2743,37 @@ async function openSettings() {
     toast.ok(t('msg.exported'));
   };
   body.querySelector('#setImport').onclick = () => $('fileImport').click();
+  body.querySelector('#setExportSel').onclick = () => { ref.close(); openExportPanel(); };
+  body.querySelector('#setImportMerge').onclick = () => {
+    ref.close();
+    const inp = document.createElement('input');
+    inp.type = 'file';
+    inp.accept = '.json,application/json';
+    inp.onchange = async () => {
+      const file = inp.files && inp.files[0];
+      if (!file) return;
+      try {
+        const payload = await readJsonFile(file);
+        await openImportPreview(payload, file.name);
+      } catch (err) {
+        toast.err('文件读不出来：' + (err && err.message ? err.message : '格式不对'));
+      }
+    };
+    inp.click();
+  };
+  const undoBtn = body.querySelector('#setUndoSync');
+  if (undoBtn) {
+    const snap = window.__tdLastImportSnapshot;
+    undoBtn.hidden = !snap;
+    undoBtn.onclick = async () => {
+      if (!(await confirmModal('撤销上一次导入？会恢复到导入前的状态。', { danger: true }))) return;
+      await sync.restoreSnapshot(window.__tdLastImportSnapshot);
+      window.__tdLastImportSnapshot = null;
+      await store.refreshDocs(); await store.refreshLibraries(); await store.init();
+      renderAll(); ref.close();
+      toast.ok('已撤销，恢复到导入前');
+    };
+  }
   body.querySelector('#setClear').onclick = async () => {
     if (!(await confirmModal(t('set.clearConfirm'), { danger: true }))) return;
     await store.clearAllData();
@@ -3100,8 +3366,7 @@ function bindGlobalEvents() {
     e.target.value = '';
     if (!file) return;
     try {
-      const text = await file.text();
-      const payload = JSON.parse(text);
+      const payload = await readJsonFile(file);
       const yes = await confirmModal('导入将合并到本机现有数据（同 ID 记录会被覆盖）。继续？');
       if (!yes) return;
       const stats = await store.importBackup(payload);

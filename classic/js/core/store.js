@@ -445,6 +445,7 @@ export async function openDoc(id) {
   const doc = migrateDoc(row);
   recalcDoc(doc);
   state.doc = doc;
+  state._formView = 'doc';   // 打开单据回到「单据信息」页，避免首次渲染空白
   emit('doc', doc);
   return doc;
 }
@@ -454,7 +455,7 @@ const snapshotThrottle = debounce(async (docId) => {
   const row = await db.getDoc(docId);
   if (!row) return;
   await db.addRevision(docId, clone(row), '自动快照');
-  await db.pruneRevisions(docId, 20);
+  await db.pruneRevisions(docId, 10);
   emit('revisions', docId);
 }, 60000);
 
