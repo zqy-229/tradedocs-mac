@@ -17,7 +17,7 @@
  *   'licensed' —— 客户版（带试用 + 激活码）
  *   'free'     —— 内部无限制版（不弹激活，功能完全一样）
  */
-export const EDITION = 'free';
+export const EDITION = 'licensed';
 
 /** 通用激活码（所有客户同一个）。输入时会忽略大小写、空格和横杠 */
 export const UNIVERSAL_CODE = 'TD-PRO-2026-8888';
