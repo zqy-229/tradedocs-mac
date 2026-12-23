@@ -13,6 +13,7 @@ import { fillSample } from './sample.js';
 import { recalcDoc } from './calc.js';
 import { getTemplate, tableLabels } from './templates.js';
 import { setUiLang, getUiLang, t } from './i18n.js';
+import { pro7SyncDocTiers } from './tier.js';
 
 const SETTING_KEYS = {
   uiLang: 'uiLang',
@@ -1204,6 +1205,62 @@ export async function loadSampleData(force = false) {
     clauses: SAMPLE_CLAUSES.length,
     profiles: SAMPLE_PROFILES.length,
   };
+}
+
+/**
+ * 定制版七号：载入「阶梯报价 → 同客户套用」示例（2 张报价单）
+ *   q1 = 阶梯报价母单：3 个产品 × 4 个数量档（50 / 2500 / 5000 / 10000）
+ *   q2 = 同客户新询价：数量已填 3500 / 860 / 12000、单价待填；
+ *        点「查看 / 选择沿用」套用 q1 的阶梯价后，会按数量自动落档。
+ * 不会覆盖或清空已有单据；若示例还在（demoTag）则返回 exists。
+ */
+export async function loadTierDemoData() {
+  if ((state.docs || []).some((d) => d && d.demoTag === 'tier-example')) return { ok: false, reason: 'exists' };
+  const buyer = {
+    ...emptyParty(),
+    companyName: 'ACME 精密制造有限公司（示例客户）',
+    address: '江苏省苏州市工业园区示例路 88 号', city: '苏州', country: 'China',
+    contact: '张工', tel: '+86 512 8888 8888', email: 'buyer@example.com',
+  };
+  const specs = [
+    { description: '铝合金外壳', model: 'pon001738mRev0.4.1', size: 'cnc加工', hsCode: '7616.99.90', prices: [200, 180, 165, 154], qty: 3500 },
+    { description: '不锈钢支架', model: 'pon002451mRev1.2', size: '折弯 + 焊接', hsCode: '7326.90.90', prices: [320, 290, 260, 245], qty: 860 },
+    { description: '阳极氧化面板', model: 'pon003120mRev0.1', size: '阳极氧化', hsCode: '7616.99.90', prices: [88, 76, 69, 62], qty: 12000 },
+  ];
+  const tierQs = [50, 2500, 5000, 10000];
+
+  const q1 = await createDoc('quotation', {
+    buyer, currency: 'USD', docLang: 'zh',
+    items: specs.map((s, i) => ({
+      ...emptyItem(i), description: s.description, model: s.model, size: s.size, hsCode: s.hsCode,
+      unit: 'pc', qty: 0, unitPrice: 0, tierPrices: s.prices.slice(),
+    })),
+  });
+  q1.tierPricing = true; q1.tierQs = tierQs.slice();
+  q1.showHs = true; q1.showSpec = true; q1.showModel = true;
+  q1.terms = '1. 以上报价为含税单价，数量达到对应档位按该档单价执行。\n2. 付款方式：30% 定金，余款发货前付清。\n3. 交期：收到定金后 25-30 天。';
+  q1.demoTag = 'tier-example';
+  q1.status = DOC_STATUS.SAVED; q1.savedAt = Date.now();
+  try { pro7SyncDocTiers(q1); } catch (e) { /* 忽略 */ }
+  recalcDoc(q1);
+  q1.updatedAt = Date.now() - 5000;
+  await db.saveDoc(q1);
+
+  const q2 = await createDoc('quotation', {
+    buyer, currency: 'USD', docLang: 'zh',
+    items: specs.map((s, i) => ({
+      ...emptyItem(i), description: s.description, model: s.model, size: s.size, hsCode: s.hsCode,
+      unit: 'pc', qty: s.qty, unitPrice: 0,
+    })),
+  });
+  q2.showHs = true;
+  q2.paymentTerms = 'T/T 30% deposit, 70% before shipment';
+  q2.demoTag = 'tier-example';
+  recalcDoc(q2);
+  await db.saveDoc(q2);
+  await refreshDocs();
+  emit('docs', state.docs);
+  return { ok: true, docs: 2, q1: q1.id, q2: q2.id, firstNo: q1.docNo, secondNo: q2.docNo };
 }
 
 /* ---------------- 按集装箱（柜）拆分成多张装箱单 ---------------- */

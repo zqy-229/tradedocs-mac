@@ -15,7 +15,7 @@
  * 旧的 SW 会继续用 cache-first 吐旧文件 —— 表现就是"更新了版本但界面还是老的"。
  * 这里让 VERSION 跟 package.json 版本对齐（1.1.0 对应 tradedocs-v5.0.0）。
  */
-const VERSION = 'tradedocs-1.0.19';
+const VERSION = 'tradedocs-1.0.22';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 /** 应用外壳资源（相对路径，兼容子目录部署） */

@@ -8,7 +8,7 @@
  *    排查「装了新版怎么还是旧界面」这类问题时非常有用。
  * ============================================================= */
 
-export const APP_VERSION = '1.0.19';
+export const APP_VERSION = '1.0.22';
 export const BUILD_DATE = '2026-12-23';
 
 import { esc, clone, bytes, timeAgo, today } from './core/util.js';
@@ -2706,8 +2706,13 @@ async function openSettings() {
       <div class="card-body">
         <div class="hint" style="font-size:12px;color:var(--c-text-mute);margin-bottom:9px">${t('set.loadDemoDesc')}</div>
         <button class="btn btn-accent" id="setLoadDemo" style="margin-bottom:8px">📦 ${t('btn.loadDemo')}</button>
+        <button class="btn btn-accent" id="setLoadTierDemo" style="margin:0 0 8px 8px">🏷 载入阶梯报价示例（2 张报价单）</button>
         <div class="hint" style="font-size:12px;color:var(--c-text-mute)">
           示例含：报价单 3 张（含泰语 / 中文版）、PI / 合同 / CI / 装箱单各 1 张；5 个客户（美 / 德 / 泰 / 阿联酋 / 澳）、6 个产品、7 条合同条款、3 家常用公司，并已带好公章。
+        </div>
+        <div class="hint" style="font-size:12px;color:#8a5a00;background:#fff8e6;border:1px solid #f3dca8;border-radius:6px;padding:7px 9px;margin-top:8px;line-height:1.65">
+          <b>🏷 阶梯报价示例</b>（不会清掉已有单据）：新增一张「阶梯报价母单」（3 个产品 × 50 / 2500 / 5000 / 10000 四档）和一张同客户的「套用阶梯价示例 · 新询价」（数量已填 3500 / 860 / 12000）。<br />
+          点按钮后会直接打开第二张：点提示条上的「查看 / 选择沿用」→「套用勾选项」，就能看到 3500 自动取 2500 档的 180.00；把数量改到别的档位还会自动换价。第一张可以直接看阶梯报价单的版式（不显示合计）。
         </div>
       </div>
     </div>
@@ -2899,6 +2904,24 @@ async function openSettings() {
     demoBtn.disabled = true;
     const shown = store.state.docs.filter((d) => !isDocTypeHidden(d.type)).length;
     toast.ok(t('demo.loaded', { docs: shown, customers: r.customers, products: r.products }), 3600);
+  };
+
+  // 定制版七号：载入「阶梯报价 → 同客户套用」示例（2 张报价单），并直接打开套用示例
+  const tierDemoBtn = body.querySelector('#setLoadTierDemo');
+  if (tierDemoBtn) tierDemoBtn.onclick = async () => {
+    try {
+      const r = await store.loadTierDemoData();
+      if (!r || !r.ok) {
+        toast.warn(r && r.reason === 'exists' ? '阶梯报价示例已经载入过了，可在单据中心（按客户 ACME 精密制造）找到；删除后才能重新载入' : '载入阶梯报价示例失败', 4200);
+        return;
+      }
+      tierDemoBtn.disabled = true;
+      try { ref.close(); } catch (e) {}
+      try { await store.openDoc(r.q2); renderAll(); } catch (e) {}
+      toast.ok('已载入并打开「套用阶梯价示例 · 新询价」：点「查看 / 选择沿用」→「套用勾选项」，看 3500 自动取 2500 档', 5600);
+    } catch (err) {
+      toast.warn('载入阶梯报价示例失败：' + String((err && err.message) || err), 4200);
+    }
   };
 
   // 输入历史
@@ -3127,6 +3150,11 @@ document.addEventListener('change', (e) => {
   });
   $('btnDrafts').onclick = () => openDrawer('drafts');
   $('btnLibrary').onclick = () => openDrawer('library');
+  // 定制版七号：一键保存到产品库 / 单条保存后，若资料库抽屉正开着，立即刷新里面的产品列表
+  // （以前资料库没有监听产品变化，抽屉开着时列表不变，看起来像「保存不了」）
+  window.__pro7RefreshLibrary = () => {
+    try { if (el.drawerLibrary && el.drawerLibrary.classList.contains('open')) renderLibraryDrawer(); } catch (err) {}
+  };
   $('btnSettings').onclick = openSettings;
   $('drawerDraftsClose').onclick = closeDrawers;
   $('drawerLibraryClose').onclick = closeDrawers;
