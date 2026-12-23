@@ -419,6 +419,11 @@ export function emptyItem(order = 0) {
     domesticSource: '',   // 境内货源地（报关单明细列）
     lineDutyNature: '',   // 征免（报关单明细列；留空取单据级 dutyNature）
     discount: 0,          // 行折扣（报价单「折扣」列）
+    /* ---- 定制版七号：阶梯报价（只用于开启了「阶梯报价」的报价单）----
+       doc.tierQs 是数量档列；tierPrices 是和它同下标的每档单价；
+       process 是矩阵里的「加工内容」列（如 cnc加工）。 */
+    process: '',
+    tierPrices: [],
     /* ---- 产品规格（报价单模板里的 Style / Size / Color / Material 等） ---- */
     size: '',                 // 规格 / 尺寸
     color: '',                // 颜色
@@ -562,6 +567,10 @@ export function newDoc(type, opts = {}) {
     createdAt: Date.now(),
     updatedAt: Date.now(),
     mode: meta.mode,
+    /* ---- 定制版七号：阶梯报价（报价单专用；行数据见 emptyItem 的 process / tierPrices） ---- */
+    tierPricing: false,              // 是否启用「阶梯报价」矩阵
+    tierQs: [],                      // 数量档列（空 = 默认 50 / 2500 / 5000 / 10000）
+    tierNote: '',                    // 表格下方补充说明（留空用默认说明）
     ...extraDocFields(type),
     _schema: 1,
   };

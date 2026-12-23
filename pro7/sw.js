@@ -1,4 +1,4 @@
-﻿/* =============================================================
+/* =============================================================
  * TradeDocs Service Worker — 离线缓存
  * 策略：
  *   1) 应用外壳（HTML/CSS/JS/图标/manifest）预缓存，离线秒开
@@ -15,7 +15,7 @@
  * 旧的 SW 会继续用 cache-first 吐旧文件 —— 表现就是"更新了版本但界面还是老的"。
  * 这里让 VERSION 跟 package.json 版本对齐（1.1.0 对应 tradedocs-v5.0.0）。
  */
-const VERSION = 'tradedocs-1.0.16';
+const VERSION = 'tradedocs-1.0.19';
 const SHELL_CACHE = `${VERSION}-shell`;
 
 /** 应用外壳资源（相对路径，兼容子目录部署） */
@@ -39,6 +39,7 @@ const SHELL_ASSETS = [
   './js/core/sample.js',
   './js/core/calc.js',
   './js/core/store.js',
+  './js/core/tier.js',
   './js/core/validate.js',
   './js/ui/toast.js',
   './js/ui/modal.js',

@@ -1,7 +1,7 @@
 {
   "name": "tradedocs-pro7",
   "productName": "外贸单证工作台 定制版七号",
-  "version": "1.0.16",
+  "version": "1.0.19",
   "description": "本地离线外贸单证工作台：报价单、形式发票 PI、销售合同、商业发票、装箱单",
   "author": "TradeDocs",
   "editionLabel": "定制版七号",
@@ -75,7 +75,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "TradeDocs-定制版七号-${version}-激活版-x64.${ext}"
+      "artifactName": "TradeDocs-定制版七号-${version}-无激活码版-x64.${ext}"
     },
     "nsis": {
       "oneClick": false,
@@ -92,7 +92,7 @@
       "deleteAppDataOnUninstall": false
     },
     "portable": {
-      "artifactName": "TradeDocs-定制版七号-${version}-激活版-便携版.${ext}"
+      "artifactName": "TradeDocs-定制版七号-${version}-无激活码版-便携版.${ext}"
     },
     "mac": {
       "target": [

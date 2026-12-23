@@ -14,6 +14,7 @@ import {
 } from '../core/store.js';
 import { docMeta, itemColumns, columnsHiddenByRows, emptyItem, emptyParty, incotermsList, DOC_TYPES, DOC_HINTS, COL_SWITCHES, columnDefault, visibleDocTypes, usesTermsField, docLangChoices, CONTAINER_TYPES } from '../core/schema.js';
 import { recalcDoc, costToPrice, otherFeeRows, rawOtherFeeRows } from '../core/calc.js';
+import { pro7IsTierQuote, pro7TierCols, pro7EnableTier, pro7DisableTier, pro7InitItemTier, pro7SyncDocTiers, pro7SyncItemTiers, pro7TiersFromMatrix, pro7TierPriceAtQty } from '../core/tier.js';
 import {
   CURRENCIES, CURRENCY_SYMBOL, CURRENCY_CN, INCOTERMS_CN, UNITS, UNIT_CN,
   WEIGHT_UNITS, MEAS_UNITS, PACK_UNITS,
@@ -901,7 +902,8 @@ export function renderForm(host, onRefreshPreview) {
   }
 
   /* --- 价格与费用（报价单 / PI / CI：小计 → 折扣 → 增值税 → 保险 → 运费 → 总计） --- */
-  if (docMeta(doc.type).mode === 'money') {
+  // 定制版七号：阶梯报价单不显示合计，所以也不显示「价格与费用」这一节（避免露出小计/总计误导）
+  if (docMeta(doc.type).mode === 'money' && !pro7IsTierQuote(doc)) {
     const priceFields = [
       { key: 'discount', label: 'f.discount', type: 'number', span: 1, tip: '整单折扣金额，会从小计里扣掉；不能为负数' },
       { key: 'taxRate', label: 'f.taxRate', type: 'number', span: 1, tip: '如 13；不需要增值税就填 0；不能超过 100' },
@@ -1478,6 +1480,107 @@ function renderContainersSection(doc) {
   return section('containers', `🚢 集装箱（柜） <span class="hint">多柜时用</span>`, body);
 }
 
+/* ============================================================
+ * 定制版七号：报价单「阶梯报价」矩阵编辑
+ *   行：图号/型号、品名/描述、加工内容 + 每个数量档一格单价
+ *   列：doc.tierQs 数量档（可在表头直接改；可加档 / 删档）
+ * ============================================================ */
+function pro7TierBarHtml(on) {
+  return `<div class="pro7-tier-bar${on ? ' on' : ''}">
+    <label class="pro7-tier-toggle"><input type="checkbox" data-pro7-tier-toggle${on ? ' checked' : ''} style="width:auto" />
+      <b>🏷 阶梯报价</b></label>
+    <span class="hint">${on
+      ? '矩阵模式：行 = 产品，列 = 数量档，每格填该档单价；阶梯报价单不显示合计（Total Qty / TOTAL 等都不印）'
+      : '按数量分档报价：开启后每行填 50 / 2500 / 5000 / 10000 等各档单价，单据按矩阵显示、不显示合计'}</span>
+  </div>`;
+}
+
+/** 同客户历史报价匹配：双方都有型号按型号，否则按品名 */
+function pro7FormItemMatches(it, p) {
+  const m1 = String((it && it.model) || '').trim().toLowerCase();
+  const m2 = String((p && p.model) || '').trim().toLowerCase();
+  if (m1 && m2) return m1 === m2;
+  const d1 = String((it && it.description) || '').trim().toLowerCase();
+  const d2 = String((p && p.description) || '').trim().toLowerCase();
+  return !!(d1 && d1 === d2);
+}
+
+/** 「该客户最近一次报价」提示条：自动读取最近报价的价格/阶梯供参考，按钮打开选择沿用弹窗 */
+function pro7CustomerMemoryHtml(doc) {
+  if (!doc || doc.type !== 'quotation') return '';
+  const cust = String((doc.buyer && doc.buyer.companyName) || '').trim().toLowerCase();
+  if (!cust) return '';
+  const prev = (state.docs || []).filter((x) => x.id !== doc.id && x.type === 'quotation'
+    && String((x.buyer && x.buyer.companyName) || '').trim().toLowerCase() === cust)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (!prev) return '';
+  const prevItems = (prev.items || []).filter((p) => String(p.description || p.model || '').trim());
+  if (!prevItems.length) return '';
+  let hits = 0;
+  (doc.items || []).forEach((it) => {
+    if (it && String(it.description || it.model || '').trim() && prevItems.some((p) => pro7FormItemMatches(it, p))) hits++;
+  });
+  return `<div class="pro7-memory-bar"><span>📒 该客户最近一次报价：<b>${esc(prev.docNo || '（无编号）')}</b>${prev.tierPricing ? ' <span class="pro7-rq-badge">阶梯报价</span>' : ''}${prev.date ? ` · ${esc(prev.date)}` : ''}${hits ? ` · 当前明细有 <b>${hits}</b> 行同款可参考` : ''}</span><button type="button" class="btn btn-sm" data-act="pro7-memory">查看 / 选择沿用</button></div>`;
+}
+
+function pro7TierRowHtml(it, i, doc) {
+  const cols = pro7TierCols(doc);
+  const priceCells = cols.map((c) => {
+    const raw = Array.isArray(it.tierPrices) ? it.tierPrices[c.i] : '';
+    const v = num(raw) > 0 ? num(raw) : '';
+    return `<td class="pro7-tier-cell"><input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-cast="number" data-bind="items.${i}.tierPrices.${c.i}" value="${v === '' ? '' : esc(v)}" title="数量 ≥ ${c.q || '?'} 时的单价" placeholder="${c.q ? '单价' : '—'}" /></td>`;
+  }).join('');
+  const tools = `<td class="col-tools"><div class="row-tools">
+      <button type="button" class="mini-btn" data-act="row-copy" data-row="${i}" title="复制此行（可分别修改数量/单价）">⧉</button>
+      <button type="button" class="mini-btn" data-act="row-spec" data-row="${i}" title="产品行详情：图片 / 规格 / 备注…">📋</button>
+      <button type="button" class="mini-btn danger" data-act="row-del" data-row="${i}" title="${t('btn.removeRow')}">✕</button>
+    </div></td>`;
+  return `<tr data-row="${i}">
+    <td class="pro7-col-name">
+      <div class="pro7-name-head"><span class="drag-handle" draggable="true" title="按住 ⠿ 拖动可调整顺序">⠿</span><span class="pro7-rowno">${i + 1}</span></div>
+      <input type="text" data-bind="items.${i}.model" value="${esc(it.model || '')}" placeholder="图号 / 型号" />
+      <textarea data-bind="items.${i}.description" rows="2" placeholder="品名 / 描述">${esc(it.description || '')}</textarea>
+    </td>
+    <td class="pro7-col-process"><input type="text" data-bind="items.${i}.process" value="${esc(it.process || '')}" placeholder="如 cnc加工" /></td>
+    ${priceCells}
+    ${tools}
+  </tr>`;
+}
+
+function pro7TierSection(doc) {
+  const cols = pro7TierCols(doc);
+  const head = `<div class="items-head">
+    <span>🧾 ${t('tab.items')}</span>
+    <span class="hint">${doc.items.length} ${t('sum.items')}</span>
+    <div class="spacer"></div>
+    <button type="button" class="btn btn-sm" data-act="pick-product">📦 ${t('lib.selectProduct')}</button>
+    <button type="button" class="btn btn-sm btn-accent" data-act="add-row">${t('btn.addRow')}</button>
+    <button type="button" class="btn btn-sm" data-act="save-used-products" title="把本单用过的产品一键存进产品库（基础单价取第一档价；已存在的同型号/同名跳过）">💾 一键保存到产品库</button>
+  </div>`;
+  const colgroup = `<colgroup><col class="pro7-cg-name" /><col class="pro7-cg-process" />${cols.map(() => '<col class="pro7-cg-tier" />').join('')}<col class="pro7-cg-tools" /></colgroup>`;
+  const ths = cols.map((c) => `<th class="pro7-tier-q-th" title="数量达到这一档，就用这一列的单价"><div class="pro7-tier-q-edit"><span>≥</span><input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-cast="number" data-bind="tierQs.${c.i}" value="${c.q ? esc(c.q) : ''}" title="这一档的数量：达到这个数量就用这一列的单价" placeholder="数量" /><button type="button" class="mini-btn" data-act="pro7-tier-del" data-i="${c.i}" title="删掉这一档">✕</button></div></th>`).join('');
+  const rows = doc.items.map((it, i) => pro7TierRowHtml(it, i, doc)).join('');
+  return `<section class="items-wrap pro7-tier-wrap" data-section="items">
+    ${head}
+    ${pro7TierBarHtml(true)}
+    ${pro7CustomerMemoryHtml(doc)}
+    <div class="pro7-tier-tools">
+      <button type="button" class="btn btn-sm" data-act="pro7-tier-add">＋ 加一个数量档</button>
+      <span class="hint">每格填该数量档的<b>单价</b>（${esc(doc.currency || '')}）；数量达到哪一档就按哪一档报价。留空的档位不会印在单据上。${cols.length > 4 ? '档位较多，表格可左右滑动。' : ''}</span>
+    </div>
+    <div class="items-scroll pro7-tier-scroll"><table class="item-table pro7-tier-table">
+      ${colgroup}
+      <thead><tr><th class="pro7-col-name">图号 / 品名</th><th class="pro7-col-process">加工内容</th>${ths}<th class="col-tools">${t('items.tools')}</th></tr></thead>
+      <tbody id="itemBody">${rows}</tbody>
+    </table></div>
+    <div class="pro7-tier-noterow">
+      <label>阶梯说明（印在单据表格下方，可留空）</label>
+      <input type="text" data-bind="tierNote" value="${esc(doc.tierNote || '')}" placeholder="留空 = 默认：注：以上为阶梯报价，数量达到对应档位按该档单价执行。" />
+    </div>
+    <div class="items-total pro7-tier-nofoot">🏷 阶梯报价单：<b>不显示合计</b>（Total Qty / TOTAL AMOUNT 等不印在报价单上）</div>
+  </section>`;
+}
+
 function renderItemsSection(doc) {
   // 必须把 doc 传进去，否则 hideWeight / showWeight 这类显示开关不生效（表单会和预览不一致）
   // 再滤掉「所有行都不需要」的列，和单据预览保持一致
@@ -1485,6 +1588,9 @@ function renderItemsSection(doc) {
   const cols = itemColumns(doc.type, doc).filter((c) => !drop.has(c.key));
   const labels = tableLabels(doc.docLang);
   const meta = docMeta(doc.type);
+
+  // 定制版七号：报价单的阶梯报价 → 走矩阵编辑表
+  if (pro7IsTierQuote(doc)) return pro7TierSection(doc);
 
   const head = `<div class="items-head">
     <span>🧾 ${t('tab.items')}</span>
@@ -1495,6 +1601,7 @@ function renderItemsSection(doc) {
       ? `<button class="btn btn-sm btn-primary" data-act="pick-decl">📋 从产品库勾选</button>`
       : ''}
     <button class="btn btn-sm btn-accent" data-act="add-row">${t('btn.addRow')}</button>
+    <button class="btn btn-sm" data-act="save-used-products" title="把本单明细里用过的产品一键存进产品库（已存在的同型号/同名跳过）">💾 一键保存到产品库</button>
   </div>`;
 
   const th = cols.map((c) => {
@@ -1582,7 +1689,11 @@ function renderItemsSection(doc) {
           <button type="button" class="btn btn-sm" data-act="items-page">回到分页</button></div>`
       : '');
 
+  const tierBar = doc.type === 'quotation' ? pro7TierBarHtml(false) : '';
+  const memoryBar = doc.type === 'quotation' ? pro7CustomerMemoryHtml(doc) : '';
   return `<section class="items-wrap${state.itemsCompact ? ' compact' : ''}" data-section="items">${head}
+    ${tierBar}
+    ${memoryBar}
     ${mergeBar}
     <div class="items-scroll"><table class="item-table"><thead><tr>${th}</tr></thead>
     <tbody id="itemBody">${rows}</tbody></table></div>${moreBar}${totals}</section>`;
@@ -1600,6 +1711,13 @@ export function syncItemsLayout() {
   if (!wrap) return;
   const pane = document.getElementById('paneLeft');
   if (!pane) return;
+
+  // 定制版七号：阶梯报价矩阵必须保持表格（数量档填在表头里），不能切成卡片模式
+  if (wrap.classList.contains('pro7-tier-wrap')) {
+    state.itemsCompact = false;
+    wrap.classList.remove('compact');
+    return;
+  }
 
   const avail = pane.clientWidth - 24;              // 减去 items-wrap 的左右外边距
   // 表格模式放得下所有列所需的最小宽度：
@@ -1735,6 +1853,7 @@ function itemRowHtml(it, i, doc, cols) {
 
   const hiddenCount = Object.values(it.hide || {}).filter(Boolean).length;
   const tools = `<td class="col-tools"><div class="row-tools">
+      <button class="mini-btn" data-act="row-copy" data-row="${i}" title="复制此行（可分别修改数量/单价）">⧉</button>
       <button class="mini-btn${hiddenCount ? ' active' : ''}" data-act="row-show" data-row="${i}" title="${t('btn.itemShow')}">${hiddenCount ? '🙈' : '👁'}</button>
       <button class="mini-btn" data-act="row-spec" data-row="${i}" title="${t('btn.itemDetail')}：${t('f.size')} / ${t('f.color')} / ${t('f.material')} / ${t('f.moq')} / ${t('f.sampleFee')}">📋</button>
       <button class="mini-btn" data-act="row-up" data-row="${i}" title="${t('btn.moveUp')}">↑</button>
@@ -2129,6 +2248,11 @@ function bindFormEvents(host, onRefreshPreview) {
       setVal(path, v);
       const isItem = path.startsWith('items.');
       recalcDoc(state.doc);
+      // 阶梯矩阵：数量档 / 每档单价改动后，同步「达到某数量取某价」的 priceTiers
+      if (path.startsWith('tierQs.')) { try { pro7SyncDocTiers(state.doc); } catch (err) {} }
+      else if (/^items\.\d+\.tierPrices\./.test(path)) {
+        try { pro7SyncItemTiers(state.doc, state.doc.items[Number(path.split('.')[1])]); } catch (err) {}
+      }
       if (isItem) {
         const parts = path.split('.');
         const idx = Number(parts[1]);
@@ -2324,6 +2448,25 @@ function bindFormEvents(host, onRefreshPreview) {
     });
   });
 
+  /* 定制版七号：报价单「阶梯报价」开关（on = 矩阵编辑 & 单据不显示合计） */
+  host.querySelectorAll('[data-pro7-tier-toggle]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const doc2 = state.doc;
+      if (!doc2 || doc2.type !== 'quotation') return;
+      if (el.checked) {
+        pro7EnableTier(doc2);
+        toast.ok('已开启阶梯报价：每格填对应数量档的单价；报价单不显示合计', 3000);
+      } else {
+        pro7DisableTier(doc2);
+        toast.info('已关闭阶梯报价，恢复普通报价（原有数量/单价保留，阶梯数据不会丢）', 3000);
+      }
+      try { recalcDoc(doc2); } catch (err) {}
+      scheduleAutosave();
+      renderForm(host, onRefreshPreview);
+      if (onRefreshPreview) onRefreshPreview();
+    });
+  });
+
   /* 明细表列显示开关（装箱单是「勾上=隐藏」，语义反过来） */
   host.querySelectorAll('[data-toggle]').forEach((el) => {
     el.addEventListener('change', () => {
@@ -2442,7 +2585,9 @@ export function refreshItemsTable() {
   if (!body) return;
   const drop = columnsHiddenByRows(doc);        // 和预览保持一致：整列消失
   const cols = itemColumns(doc.type, doc).filter((c) => !drop.has(c.key));
-  body.innerHTML = doc.items.map((it, i) => itemRowHtml(it, i, doc, cols)).join('');
+  body.innerHTML = pro7IsTierQuote(doc)
+    ? doc.items.map((it, i) => pro7TierRowHtml(it, i, doc)).join('')
+    : doc.items.map((it, i) => itemRowHtml(it, i, doc, cols)).join('');
   applyItemPlaceholders(body);
   const host = body.closest('#formHost') || document.getElementById('formHost');
   const onRefresh = state._refreshPreview;
@@ -2454,6 +2599,10 @@ export function refreshItemsTable() {
       const raw = el.value;
       setVal(path, cast === 'number' ? (raw === '' ? 0 : num(raw)) : raw);
       recalcDoc(state.doc);
+      if (path.startsWith('tierQs.')) { try { pro7SyncDocTiers(state.doc); } catch (err) {} }
+      else if (/^items\.\d+\.tierPrices\./.test(path)) {
+        try { pro7SyncItemTiers(state.doc, state.doc.items[Number(path.split('.')[1])]); } catch (err) {}
+      }
       const parts = path.split('.');
       const idx = Number(parts[1]);
       const key = parts[2];
@@ -2707,6 +2856,43 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
   const rerender = () => { renderForm(host, onRefreshPreview); if (onRefreshPreview) onRefreshPreview(); };
 
   switch (act) {
+    case 'save-used-products': {
+      const doc2 = state.doc; const used = (doc2.items || []).filter((it) => String(it.description || it.model || '').trim());
+      if (!used.length) { toast.info('明细里没有可保存的产品'); break; }
+      // 产品库只存「基础单价」：普通报价取单价；阶梯报价取第一档有填的价
+      const basePriceOf = (it) => {
+        const direct = Number(it.unitPrice) || 0;
+        if (direct > 0) return direct;
+        for (const p of (Array.isArray(it.tierPrices) ? it.tierPrices : [])) { const v = Number(p) || 0; if (v > 0) return v; }
+        return 0;
+      };
+      let added = 0, skipped = 0, failed = 0;
+      for (const it of used) {
+        const md = String(it.model || '').trim().toLowerCase(); const nm = String(it.description || '').trim().toLowerCase();
+        const exist = (state.products || []).some((p) => (md && String(p.model || '').trim().toLowerCase() === md) || String(p.name || p.description || '').trim().toLowerCase() === nm);
+        if (exist) { skipped++; continue; }
+        try {
+          const row = await saveProduct({ name: String(it.description || it.model || '').trim(), model: it.model || '', hsCode: it.hsCode || '', unit: it.unit || 'pc', unitPrice: basePriceOf(it), photo: it.photo || '', size: it.size || it.specText || it.process || '', specText: it.specText || it.size || it.process || '', nw: Number(it.nw) || 0, gw: Number(it.gw) || 0, meas: Number(it.meas) || 0, material: it.material || '' });
+          if (row) added++; else failed++;
+        } catch (err) { failed++; console.warn('一键保存到产品库失败', err); }
+      }
+      if (added) {
+        toast.ok('已保存到产品库 ' + added + ' 个产品' + (skipped ? '（跳过已存在 ' + skipped + ' 个）' : '') + (failed ? '（失败 ' + failed + ' 个）' : ''), 3200);
+      } else if (skipped) {
+        toast.info('明细里的产品已全部在产品库（跳过已存在的 ' + skipped + ' 个，无需重复保存）', 3200);
+      } else {
+        toast.warn('保存失败' + (failed ? '（' + failed + ' 个）' : '') + '，请重试', 3000);
+      }
+      break;
+    }
+
+    /* 同客户报价记忆：打开「最近一次报价」勾选沿用弹窗（也按数量档带出阶梯价） */
+    case 'pro7-memory': {
+      try { if (typeof window.__pro7OpenReuse === 'function') window.__pro7OpenReuse(); }
+      catch (err) { console.warn(err); toast.warn('打开历史报价失败'); }
+      break;
+    }
+
     case 'meta-add': {
       doc.metaExtra = Array.isArray(doc.metaExtra) ? doc.metaExtra : [];
       doc.metaExtra.push({ label: '', value: '' });
@@ -2753,7 +2939,9 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
       break;
     }
     case 'add-row': {
-      doc.items.push(emptyItem(doc.items.length));
+      const freshRow = emptyItem(doc.items.length);
+      if (pro7IsTierQuote(doc)) { try { pro7InitItemTier(doc, freshRow, 0); } catch (err) {} }
+      doc.items.push(freshRow);
       recalcDoc(doc);
       refreshItemsTable();
       scheduleAutosave();
@@ -2763,13 +2951,61 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
     }
     case 'row-del': {
       const i = Number(el.getAttribute('data-row'));
-      if (doc.items.length <= 1) { doc.items[0] = emptyItem(0); }
+      if (doc.items.length <= 1) {
+        doc.items[0] = emptyItem(0);
+        if (pro7IsTierQuote(doc)) { try { pro7InitItemTier(doc, doc.items[0], 0); } catch (err) {} }
+      }
       else doc.items.splice(i, 1);
       doc.items.forEach((it, k) => { it.order = k; });
       recalcDoc(doc);
       refreshItemsTable();
       scheduleAutosave();
       if (onRefreshPreview) onRefreshPreview();
+      break;
+    }
+    /* 复制一行：复制后可以分别改数量 / 单价（阶梯报价里是分别改各档单价） */
+    case 'row-copy': {
+      const i = Number(el.getAttribute('data-row'));
+      const src = doc.items[i]; if (!src) break;
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = uid('it');
+      doc.items.splice(i + 1, 0, copy);
+      doc.items.forEach((it, k) => { it.order = k; });
+      recalcDoc(doc);
+      refreshItemsTable();
+      scheduleAutosave();
+      if (onRefreshPreview) onRefreshPreview();
+      toast.ok('已复制此行，可在下面分别修改' + (pro7IsTierQuote(doc) ? '各档单价' : '数量 / 单价'), 1800);
+      break;
+    }
+    /* 阶梯报价：加一个数量档（列）/ 删掉一档 */
+    case 'pro7-tier-add': {
+      if (!Array.isArray(doc.tierQs) || !doc.tierQs.length) doc.tierQs = [50, 2500, 5000, 10000];
+      doc.tierQs.push(0);
+      const ci = doc.tierQs.length - 1;
+      doc.items.forEach((it) => { if (!Array.isArray(it.tierPrices)) it.tierPrices = []; it.tierPrices[ci] = ''; });
+      pro7SyncDocTiers(doc);
+      scheduleAutosave();
+      renderForm(host, onRefreshPreview);
+      if (onRefreshPreview) onRefreshPreview();
+      const inp = host.querySelector('[data-bind="tierQs.' + ci + '"]');
+      if (inp) inp.focus();
+      toast.info('已加一档：先在表头填「数量」，再逐行填这一档的单价', 3000);
+      break;
+    }
+    case 'pro7-tier-del': {
+      const ci = Number(el.getAttribute('data-i'));
+      if (!Array.isArray(doc.tierQs) || !doc.tierQs.length) doc.tierQs = [50, 2500, 5000, 10000];
+      if (doc.tierQs.length <= 1) { toast.warn('至少要保留一个数量档', 2200); break; }
+      doc.tierQs.splice(ci, 1);
+      doc.items.forEach((it) => {
+        if (Array.isArray(it.tierPrices)) it.tierPrices.splice(ci, 1);
+        pro7SyncItemTiers(doc, it);
+      });
+      scheduleAutosave();
+      renderForm(host, onRefreshPreview);
+      if (onRefreshPreview) onRefreshPreview();
+      toast.info('已删掉这一档（其余档位的价格保留）', 2000);
       break;
     }
     case 'row-up': {
@@ -2944,15 +3180,14 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
     case 'pick-product': {
       openProductPicker((rows) => {
         rows.forEach((r) => {
-          doc.items.push({
+          const picked = {
             ...emptyItem(doc.items.length),
             description: r.name || r.description || '',
             model: r.model || '',
             hsCode: r.hsCode || '',
             unit: r.unit || 'pc',
-            unitPrice: num(r.unitPrice) || 0,
-              priceTiers: pro7ParseTiers(r.priceTiers),
-              qty: 0,
+            unitPrice: num(r.unitPrice) || num(r.price) || 0,
+            qty: 0,
             photo: r.photo || '',
             // 规格/尺寸：产品库里存过就带过来（以前漏了，用户反馈"选完还得手打"）
             size: r.size || r.specText || '',
@@ -2961,7 +3196,10 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
             nw: num(r.nw) || 0,
             gw: num(r.gw) || 0,
             meas: num(r.meas) || 0,
-          });
+          };
+          doc.items.push(picked);
+          // 阶梯报价单：新插入的行把「各档单价」按这个产品的基础单价填好
+          try { if (pro7IsTierQuote(doc)) pro7InitItemTier(doc, picked); } catch (err) {}
         });
         recalcDoc(doc);
         refreshItemsTable();
@@ -3361,38 +3599,6 @@ export function openCustomerEditor(id, seed, onDone) {
 
 /* ============================ 产品编辑（新增 / 修改） ============================ */
 
-function pro7ParseTiers(v) { if (Array.isArray(v)) return v.filter((t) => t && Number(t.min) > 0 && isFinite(Number(t.price))).map((t) => ({ min: Number(t.min), price: Number(t.price) })).sort((a,b)=>a.min-b.min); const s=String(v||'').trim(); if(!s) return []; return s.split(/[,，;；\n]+/).map((x)=>{ const m=/^\s*(\d+)\s*[=:：]\s*([\d.]+)\s*$/.exec(x); return m?{min:Number(m[1]),price:Number(m[2])}:null; }).filter(Boolean).sort((a,b)=>a.min-b.min); }
-function pro7MountTierEditor(wrap, data) {
-  const inp = wrap.querySelector('[data-f="priceTiersText"]'); if (!inp) return;
-  const field = inp.closest('.field') || inp.parentElement;
-  const tiers = pro7ParseTiers(data && data.priceTiers);
-  field.innerHTML = '<label style="font-weight:600;display:block;margin-bottom:4px">阶梯价（数量达到该档才用该档价：1000→5、5000→4 表示 3000 件仍用 5，5000 才用 4）</label>';
-  const list = document.createElement('div');
-  field.appendChild(list);
-  const addBtn = document.createElement('button'); addBtn.type = 'button'; addBtn.className = 'btn btn-sm'; addBtn.textContent = '＋ 新增阶梯'; addBtn.style.marginTop = '6px';
-  field.appendChild(addBtn);
-  const hide = document.createElement('input'); hide.type = 'hidden'; hide.setAttribute('data-f', 'priceTiersText'); field.appendChild(hide);
-  const rows = tiers.map((t) => ({ min: t.min, price: t.price }));
-  if (!rows.length) rows.push({ min: '', price: '' });
-  const sync = () => { hide.value = rows.filter((r) => Number(r.min) > 0 && r.price !== '').map((r) => Number(r.min) + '=' + r.price).join(', '); };
-  const draw = () => {
-    list.innerHTML = '';
-    rows.forEach((r, i) => {
-      const line = document.createElement('div'); line.style.cssText = 'display:flex;gap:6px;align-items:center;margin-bottom:4px';
-      const a = document.createElement('input'); a.type = 'number'; a.placeholder = '数量（达到）'; a.value = r.min === '' ? '' : r.min; a.style.cssText = 'flex:1;padding:5px 6px;border:1px solid #cbd5e1;border-radius:6px';
-      const b = document.createElement('input'); b.type = 'number'; b.step = 'any'; b.placeholder = '单价'; b.value = r.price === '' ? '' : r.price; b.style.cssText = 'flex:1;padding:5px 6px;border:1px solid #cbd5e1;border-radius:6px';
-      const x = document.createElement('button'); x.type = 'button'; x.className = 'mini-btn danger'; x.textContent = '✕'; x.title = '删除这档';
-      a.oninput = () => { r.min = a.value; sync(); };
-      b.oninput = () => { r.price = b.value; sync(); };
-      x.onclick = () => { rows.splice(i, 1); if (!rows.length) rows.push({ min: '', price: '' }); draw(); sync(); };
-      line.appendChild(a); line.appendChild(b); line.appendChild(x); list.appendChild(line);
-    });
-    sync();
-  };
-  addBtn.onclick = () => { rows.push({ min: '', price: '' }); draw(); };
-  draw();
-}
-
 export function openProductEditor(id, seed, onDone) {
   const existing = id ? state.products.find((p) => p.id === id) || null : null;
   const data = existing || { ...(seed || {}) };
@@ -3404,7 +3610,6 @@ export function openProductEditor(id, seed, onDone) {
     { key: 'hsCode', label: t('f.hsCode'), value: data.hsCode || '', tip: '清关用的海关编码，填一次以后复用' },
     { key: 'unit', label: t('f.unit'), type: 'select', value: data.unit || 'pc', options: unitOptions(UNITS) },
     { key: 'unitPrice', label: t('f.unitPrice'), type: 'number', value: data.unitPrice ?? '' },
-      { key: 'priceTiersText', label: '阶梯价（数量=单价，逗号隔开，例 1000=5, 5000=4）', value: (Array.isArray(data.priceTiers) ? data.priceTiers.map((t) => t.min + '=' + t.price).join(', ') : (data.priceTiers || '')), span: 2 },
     { key: 'packUnit', label: '包装单位', type: 'select', value: data.packUnit || DEFAULT_PACK_UNIT, options: unitOptions(PACK_UNITS), tip: '装箱单「件数」用的单位' },
     { key: 'weightUnit', label: '重量单位', type: 'select', value: data.weightUnit || DEFAULT_WEIGHT_UNIT, options: unitOptions(WEIGHT_UNITS) },
     { key: 'gw', label: t('f.gw'), type: 'number', value: data.gw ?? '' },
@@ -3436,7 +3641,6 @@ export function openProductEditor(id, seed, onDone) {
       const row = await saveProduct({
         ...(existing ? { id: existing.id } : {}),
         ...d,
-          priceTiers: pro7ParseTiers(d.priceTiersText),
         specText: spec,
         size: spec,
         name: String(d.name).trim(),
@@ -3447,7 +3651,7 @@ export function openProductEditor(id, seed, onDone) {
       if (onDone) onDone(row);
     },
   });
-  pro7MountTierEditor(wrap, data);
+  /* 1.0.18: 阶梯价已移出产品库，产品库只留物料基本信息 */
   return ref;
 }
 

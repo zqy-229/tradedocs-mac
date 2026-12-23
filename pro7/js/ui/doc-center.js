@@ -13,6 +13,7 @@
 import { state, openDoc, removeDoc, duplicateDoc, markDocSaved, exportBackup } from '../core/store.js';
 import { docMeta, visibleDocTypes } from '../core/schema.js';
 import { esc, money } from '../core/util.js';
+import { pro7IsTierQuote } from '../core/tier.js';
 import { t } from '../core/i18n.js';
 
 const PAGE_SIZE = 50;
@@ -149,8 +150,8 @@ export function openDocCenter(opts = {}) {
       .sort((a, b) => {
         const dir = ui.sortDir === 'asc' ? 1 : -1;
         if (ui.sortKey === 'amount') {
-          const av = Number(a.totals?.grandTotal || a.totals?.totalAmount || 0);
-          const bv = Number(b.totals?.grandTotal || b.totals?.totalAmount || 0);
+          const av = pro7IsTierQuote(a) ? 0 : Number(a.totals?.grandTotal || a.totals?.totalAmount || 0);
+          const bv = pro7IsTierQuote(b) ? 0 : Number(b.totals?.grandTotal || b.totals?.totalAmount || 0);
           return (av - bv) * dir;
         }
         if (ui.sortKey === 'status') return String(statusOf(a)).localeCompare(String(statusOf(b))) * dir;
@@ -198,7 +199,7 @@ export function openDocCenter(opts = {}) {
         <td class="dc-no">${esc(d.docNo || '(无编号)')}</td>
         <td>${esc(t('doc.' + d.type))}</td>
         <td>${esc(d.buyer?.companyName || '—')}</td>
-        <td class="dc-r">${amount ? money(amount) : '—'}</td>
+        <td class="dc-r">${pro7IsTierQuote(d) ? '阶梯报价' : (amount ? money(amount) : '—')}</td>
         <td><span class="dc-st dc-st-${st}">${STATUS_CN[st]}</span></td>
         <td class="dc-when">${fmtDateTime(d.updatedAt)}</td>
         <td class="dc-r dc-ops">
@@ -210,8 +211,9 @@ export function openDocCenter(opts = {}) {
     }).join('') : `<tr><td colspan="8" class="dc-empty">没有符合条件的单据</td></tr>`;
 
     // 统计
-    const totalAmt = list.reduce((s, d) => s + Number(d.totals?.grandTotal || d.totals?.totalAmount || 0), 0);
-    $('#dcStat').textContent = `共 ${list.length} 张 · 合计 ${money(totalAmt)}`;
+    const tierCount = list.filter(pro7IsTierQuote).length;
+    const totalAmt = list.reduce((s, d) => s + (pro7IsTierQuote(d) ? 0 : Number(d.totals?.grandTotal || d.totals?.totalAmount || 0)), 0);
+    $('#dcStat').textContent = `共 ${list.length} 张 · 合计 ${money(totalAmt)}${tierCount ? `（不含 ${tierCount} 张阶梯报价）` : ''}`;
     $('#dcCount').textContent = `显示第 ${list.length ? start + 1 : 0}–${Math.min(start + PAGE_SIZE, list.length)} 条，共 ${list.length} 条`;
     $('#dcPageInfo').textContent = `第 ${ui.page} / ${pages} 页`;
     $('#dcPrev').disabled = ui.page <= 1;

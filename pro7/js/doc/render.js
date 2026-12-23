@@ -9,6 +9,7 @@ import { esc, escLines, formatDateDoc, money, qty, num } from '../core/util.js';
 import { docMeta, itemColumns, columnsHiddenByRows } from '../core/schema.js';
 import { getTemplate, tableLabels, CURRENCY_SYMBOL } from '../core/templates.js';
 import { amountInWords, hasExtraCharges, otherFeeRows } from '../core/calc.js';
+import { pro7TierCols, pro7TierRowHasContent, PRO7_DEFAULT_TIER_QS } from '../core/tier.js';
 
 /** 币种前缀：USD 1,200.00 */
 function amountText(v, currency) {
@@ -2409,6 +2410,55 @@ function renderPlainDoc(doc, tpl) {
 }
 
 /**
+ * 定制版七号：阶梯报价矩阵（报价单专用）
+ *   行 = 产品（图号 / 品名 + 加工内容）
+ *   列 = 数量档（50 / 2500 / 5000 / 10000 …），每格是该档单价
+ * 这里不画 TOTAL / Total Qty 之类的合计 —— 客户明确要求阶梯报价单不显示合计。
+ */
+function renderTierItems(doc, tpl) {
+  const isZh = /^zh/i.test(String(doc.docLang || ''));
+  const qs = (Array.isArray(doc.tierQs) && doc.tierQs.length ? doc.tierQs : PRO7_DEFAULT_TIER_QS);
+  const cols = qs.map((q, i) => ({ i, q: num(q) })).filter((c) => c.q > 0);
+  const labelMain = isZh ? '图号 / 品名' : 'Model / Description';
+  const labelProcess = isZh ? '加工内容' : 'Process';
+  const labelPrice = isZh ? '单价' : 'Unit Price';
+  const cur = doc.currency ? (isZh ? `（${doc.currency}）` : ` (${doc.currency})`) : '';
+  const items = (doc.items || []).filter(pro7TierRowHasContent);
+
+  const head = `<thead>
+    <tr>
+      <th rowspan="2" class="tier-th-main">${esc(labelMain)}</th>
+      <th rowspan="2" class="tier-th-process">${esc(labelProcess)}</th>
+      ${cols.length ? `<th colspan="${cols.length}" class="tier-th-group">${esc(labelPrice + cur)}</th>` : ''}
+    </tr>
+    ${cols.length ? `<tr>${cols.map((c) => `<th class="num tier-th-qty">${esc(qty(c.q))}</th>`).join('')}</tr>` : ''}
+  </thead>`;
+
+  let body = '';
+  if (!items.length) {
+    body = `<tr><td class="tier-empty" colspan="${2 + cols.length}">${isZh ? '（暂无商品）' : '(No items)'}</td></tr>`;
+  } else {
+    body = items.map((it) => {
+      const model = String(it.model || '').trim();
+      const desc = String(it.description || '').trim();
+      const process = String(it.process || '').trim();
+      const nameCell = (model ? `<div class="tier-model">${escLines(model)}</div>` : '')
+        + (desc ? `<div class="tier-desc">${escLines(desc)}</div>` : '');
+      const priceCells = cols.map((c) => {
+        const p = num((Array.isArray(it.tierPrices) ? it.tierPrices : [])[c.i]);
+        return `<td class="num">${p > 0 ? money(p) : ''}</td>`;
+      }).join('');
+      return `<tr><td class="tier-name">${nameCell}</td><td class="tier-process">${escLines(process)}</td>${priceCells}</tr>`;
+    }).join('');
+  }
+
+  const note = String(doc.tierNote || '').trim()
+    || (isZh ? '注：以上为阶梯报价，数量达到对应档位按该档单价执行。' : 'Note: tier prices apply according to the order quantity tier reached.');
+  return `<table class="doc-table tier-table">${head}<tbody>${body}</tbody></table>`
+    + `<div class="tier-note">${escLines(note)}</div>`;
+}
+
+/**
  * 公司名自动适配：先按「一行」显示，量一下有没有超出，超了就一点点缩字号；
  * 缩到 7.5px 还放不下，才允许折行（避免长名字压到右边的单据标题上）。
  * 预览和打印都调用它。
@@ -2466,6 +2516,20 @@ export function renderDocument(doc) {
       ${renderPlItems(doc, tpl)}
       ${renderPlTerms(doc, tpl)}
       ${renderPlSign(doc, tpl)}
+    </div>`;
+  }
+
+  // 定制版七号：阶梯报价单（报价单专用矩阵版式）
+  // 客户要求：阶梯报价单不显示合计 —— 这里不渲染 renderSummary / renderWords，
+  // 表格本身也没有 TOTAL / Total Qty 行。
+  if (doc.type === 'quotation' && doc.tierPricing) {
+    return `<div class="doc-root doc-tier" dir="${dir}" lang="${doc.docLang}">
+      ${renderHead(doc, tpl)}
+      ${renderPartiesBlock(doc, tpl)}
+      ${renderTierItems(doc, tpl)}
+      ${renderSections(doc, tpl)}
+      ${renderSign(doc, tpl)}
+      ${renderFoot(doc, tpl)}
     </div>`;
   }
 
@@ -2932,6 +2996,20 @@ table.doc-table tfoot td { background: var(--doc-head-bg); color: var(--doc-ink)
 .doc-head { align-items: flex-start; }
 
 .sign-inline { display: block; max-height: 46px; max-width: 170px; object-fit: contain; margin-bottom: 2px; }
+
+/* ===== 定制版七号 1.0.19：阶梯报价矩阵 ===== */
+.doc-tier table.tier-table { table-layout: fixed; margin-top: 10px; }
+.doc-tier table.tier-table th.tier-th-main { width: 30%; text-align: left; vertical-align: middle; }
+.doc-tier table.tier-table th.tier-th-process { width: 20%; text-align: left; vertical-align: middle; }
+.doc-tier table.tier-table th.tier-th-group { text-align: center; }
+.doc-tier table.tier-table th.tier-th-qty { text-align: right; white-space: nowrap; }
+.doc-tier table.tier-table td { vertical-align: top; }
+.doc-tier table.tier-table td.tier-name { text-align: left; }
+.doc-tier table.tier-table td.tier-process { text-align: left; white-space: pre-wrap; word-break: break-word; }
+.doc-tier .tier-model { font-weight: 700; }
+.doc-tier .tier-desc { white-space: pre-wrap; word-break: break-word; }
+.doc-tier .tier-note { margin-top: 6px; font-size: 9.5px; color: var(--doc-ink-soft, #475569); line-height: 1.5; white-space: pre-wrap; }
+.doc-tier table.tier-table td.tier-empty { text-align: center; color: #888; padding: 16px; }
 
 `;
 
