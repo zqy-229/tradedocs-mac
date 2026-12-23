@@ -16,8 +16,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        edition: [classic, salesinvoice, pro7]
-        arch: [arm64, x64]
+        # temporary: pro7-only build (1.0.22)
+        edition: [pro7]
+        arch: [arm64]
     defaults:
       run:
         working-directory: ${{ matrix.edition }}
