@@ -23,6 +23,10 @@ import {
 } from '../core/templates.js';
 import { t } from '../core/i18n.js';
 import { allowedSections, hasPartySections, hasItemsSection } from '../core/section-matrix.js';
+import {
+  UNIT_GROUP_KEYS, UNIT_GROUP_DEFS, getUnitPrefs, orderedUnitList, unitChoices,
+  getDefaultUnit, addUnit, removeUnit, setDefaultUnit, resetUnitPrefs,
+} from '../core/unit-prefs.js';
 import * as toast from './toast.js';
 import { openModal, confirmModal, promptModal } from './modal.js';
 import { openSuggest, closeSuggest, bindSuggestKeys } from './autofill.js';
@@ -1542,6 +1546,395 @@ function pro7TierToolsHtml(doc) {
     </div>`;
 }
 
+/* ===== 定制版七号 1.0.27：Windows 风格分层右键菜单（设置 / 列显示 / 商品行操作） ===== */
+let pro7ColMenuEl = null;
+function pro7CloseColMenu() {
+  if (pro7ColMenuEl) { try { pro7ColMenuEl.remove(); } catch (err) {} pro7ColMenuEl = null; }
+}
+
+function pro7GotoFormSection(key) {
+  const host = document.getElementById('formHost');
+  if (!host) return;
+  // 左侧表单分三个页签（单据信息 / 买卖双方与银行 / 商品明细），先切到该区块所在的页签
+  const wantView = key === 'items' ? 'items' : (['seller', 'buyer', 'bank'].includes(key) ? 'party' : 'doc');
+  if ((state._formView || 'doc') !== wantView) {
+    if (!host.querySelector(`[data-formview="${wantView}"]`)) { toast.info('当前单据没有这一项设置'); return; }
+    state._formView = wantView;
+    renderForm(host, state._refreshPreview);
+  }
+  const sec = host.querySelector(`[data-section="${key}"]`);
+  if (!sec) { toast.info('当前单据没有这一项设置'); return; }
+  if (sec.classList.contains('collapsed')) {
+    if (!state._collapsed) state._collapsed = {};
+    state._collapsed[key] = false;
+    sec.classList.remove('collapsed');
+    const cb = sec.querySelector('[data-collapse]');
+    if (cb) cb.textContent = '▾';
+  }
+  try { sec.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (err) { try { sec.scrollIntoView(); } catch (e) {} }
+  sec.classList.add('pro7-goto-flash');
+  clearTimeout(sec.__pro7GotoTimer);
+  sec.__pro7GotoTimer = setTimeout(() => sec.classList.remove('pro7-goto-flash'), 1800);
+}
+
+function pro7FocusItemRow(i) {
+  const host = document.getElementById('formHost');
+  if (!host || !(i >= 0)) return;
+  if ((state._formView || 'doc') !== 'items') {
+    if (!host.querySelector('[data-formview="items"]')) { pro7GotoFormSection('items'); return; }
+    state._formView = 'items';
+    renderForm(host, state._refreshPreview);
+  }
+  const row = host.querySelector(`tr[data-row="${i}"]`) || host.querySelector(`[data-row="${i}"]`);
+  if (!row) { pro7GotoFormSection('items'); return; }
+  try { row.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (err) { try { row.scrollIntoView(); } catch (e) {} }
+  row.classList.add('pro7-row-flash');
+  clearTimeout(row.__pro7RowTimer);
+  row.__pro7RowTimer = setTimeout(() => row.classList.remove('pro7-row-flash'), 1800);
+  const first = row.querySelector('textarea, input, select');
+  if (first) { try { first.focus({ preventScroll: true }); } catch (err) { try { first.focus(); } catch (e) {} } }
+}
+
+export function pro7OpenColMenu(ev) {
+  const host = document.getElementById('formHost');
+  if (!host || !state.doc) return;
+  const target = ev.target;
+  const th = target && target.closest ? target.closest('table.item-table thead th') : null;
+  const inPreviewPaper = !!(target && target.closest && target.closest('#paper'));
+  const itemTable = inPreviewPaper && target.closest ? target.closest('#paper table[data-pro7-items="1"]') : null;
+  const headerZone = inPreviewPaper && !itemTable && !th;
+  if (!th && !inPreviewPaper) return;   // 左侧只拦明细表头；输入框里的右键仍留给复制/粘贴
+  if (inPreviewPaper) {
+    // 先拖选了文字再右键 = 用原生「复制」菜单
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).trim()) return;
+  }
+  ev.preventDefault();
+  pro7CloseColMenu();
+  if (!window.__pro7ColMenuGlobal) {
+    window.__pro7ColMenuGlobal = true;
+    document.addEventListener('mousedown', (e) => { if (pro7ColMenuEl && !pro7ColMenuEl.contains(e.target)) pro7CloseColMenu(); }, true);
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') pro7CloseColMenu(); });
+    window.addEventListener('resize', () => pro7CloseColMenu());
+  }
+
+  // 只在商品明细表内、且在某一条商品行上右键时，才提供单行操作
+  let rowIndex = -1;
+  if (itemTable) {
+    const editCell = target.closest && target.closest('#paper [data-edit-field]');
+    if (editCell) {
+      const m = /^items\.(\d+)\./.exec(editCell.getAttribute('data-edit-field') || '');
+      if (m) rowIndex = Number(m[1]);
+    }
+    if (rowIndex < 0) {
+      const tr = target.closest && target.closest('#paper table[data-pro7-items="1"] tbody tr');
+      if (tr && tr.parentElement) rowIndex = [...tr.parentElement.children].indexOf(tr);
+    }
+    if (rowIndex < 0 || rowIndex >= (state.doc.items || []).length) rowIndex = -1;
+  }
+
+  const toggles = [...host.querySelectorAll('[data-toggle]')];
+  const metas = [...host.querySelectorAll('[data-meta-hide]')];
+  const OTHER_KEYS = ['showEmptyRows', 'hideSumLine'];
+  const colToggles = toggles.filter((el) => !OTHER_KEYS.includes(el.getAttribute('data-toggle')));
+  const otherToggles = toggles.filter((el) => OTHER_KEYS.includes(el.getAttribute('data-toggle')));
+  const hasSection = (key) => {
+    const sec = host.querySelector(`[data-section="${key}"]`);
+    return !!sec && !sec.hasAttribute('data-hidden');
+  };
+  const settings = [
+    ['basic', '📋', '基本信息'], ['seller', '🏢', '卖方资料'], ['buyer', '👤', '买方资料'],
+    ['items', '🧾', '商品明细'], ['terms', '📝', '条款与备注'], ['pricing', '💰', '价格与费用'],
+    ['logistics', '🚚', '物流与运输'], ['cols', '🧱', '明细列设置'], ['export', '🛃', '出口信息'],
+    ['others', '📅', '日期与其他'], ['remarks', '🍃', '备注'],
+  ].filter(([key]) => hasSection(key));
+
+  const escAttr = (v) => esc(String(v));
+  const checkboxItem = (el, kind, attr) => {
+    const lb = el.closest('label');
+    const txt = (lb ? lb.textContent : el.getAttribute(attr)).replace(/\s+/g, ' ').trim();
+    const on = !!el.checked;
+    const key = el.getAttribute(attr);
+    return `<div class="pro7-wm-item${on ? ' on' : ''}" role="menuitemcheckbox" aria-checked="${on}" tabindex="0" data-ctx-kind="${kind}" data-ctx-key="${escAttr(key)}"><span class="pro7-wm-check">${on ? '✓' : ''}</span><span class="pro7-wm-label">${esc(txt)}</span></div>`;
+  };
+  const subHtml = (k, icon, label, inner) => `<div class="pro7-wm-item has-sub" tabindex="0" data-wm-sub="${k}"><span class="pro7-wm-ico">${icon}</span><span class="pro7-wm-label">${esc(label)}</span><span class="pro7-wm-arrow">›</span><div class="pro7-wm-sub">${inner}</div></div>`;
+  const actHtml = (act, icon, label, danger) => `<div class="pro7-wm-item${danger ? ' danger' : ''}" role="menuitem" tabindex="0" data-wm-act="${act}"><span class="pro7-wm-ico">${icon}</span><span class="pro7-wm-label">${esc(label)}</span></div>`;
+  const gotoHtml = (key, icon, label) => `<div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-goto="${key}"><span class="pro7-wm-ico">${icon}</span><span class="pro7-wm-label">${esc(label)}</span></div>`;
+  const sep = '<div class="pro7-wm-sep"></div>';
+
+  const docItems = Array.isArray(state.doc.items) ? state.doc.items : [];
+  let html = '';
+  if (headerZone) {
+    // 页面上半部（卖方/买方/编号/日期…）→ 只放单据头部相关的修改入口
+    html = '<div class="pro7-wm-head">单据头部 · 右键修改</div>';
+    if (hasSection('basic')) html += gotoHtml('basic', '📋', '编辑基本信息…');
+    if (hasSection('seller')) html += gotoHtml('seller', '🏢', '编辑卖方资料…');
+    if (hasSection('buyer')) html += gotoHtml('buyer', '👤', '编辑买方资料…');
+    if (metas.length) {
+      html += sep + subHtml('head', '🏷️', '单据头部显示字段',
+        '<div class="pro7-wm-hint">取消勾选 = 该字段不印在单据上；只影响这张单据</div>'
+        + metas.map((el) => checkboxItem(el, 'meta', 'data-meta-hide')).join('')
+        + '<div class="pro7-wm-sep"></div><div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-reset-head="1"><span class="pro7-wm-ico">↩️</span><span class="pro7-wm-label">恢复默认头部字段</span></div>');
+    }
+    if (settings.length) html += sep + subHtml('settings', '🧭', '前往更多设置', settings.map(([key, icon, label]) => gotoHtml(key, icon, label)).join(''));
+  } else {
+    // 商品明细表 → 只放商品 / 明细列相关操作，不再混入单据头部和别的设置
+    if (rowIndex >= 0) {
+      html += `<div class="pro7-wm-head">商品明细 · 第 ${rowIndex + 1} 行</div>`;
+      html += actHtml('edit-row', '✏️', '编辑此商品明细')
+        + actHtml('copy-row', '⧉', '复制此商品')
+        + actHtml('save-item', '💾', '保存这条商品信息')
+        + actHtml('del-row', '🗑', '删除此商品', true);
+    }
+    html += subHtml('add-item', '＋', '添加商品',
+      '<div class="pro7-wm-hint">从产品库选择（可多选），或者直接新增一条空白商品自己填</div>'
+      + '<div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-add="pick"><span class="pro7-wm-ico">📦</span><span class="pro7-wm-label">从产品库选择…</span></div>'
+      + '<div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-add="blank"><span class="pro7-wm-ico">📄</span><span class="pro7-wm-label">直接添加空白商品</span></div>');
+    if (rowIndex < 0 && docItems.length) {
+      const delList = docItems.map((it, i) => {
+        const title = String(it.description || it.model || it.marks || it.hsCode || '（空行）').replace(/\s+/g, ' ').trim();
+        return `<div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-del="${i}"><span class="pro7-wm-ico">🗑</span><span class="pro7-wm-label">第 ${i + 1} 行 · ${esc(title)}</span></div>`;
+      }).join('');
+      html += subHtml('del-item', '🗑', '删除商品', '<div class="pro7-wm-hint">点击某一行 = 直接删除该条商品</div>' + delList);
+    }
+    html += sep;
+    if (colToggles.length) {
+      html += subHtml('cols', '▦', '显示 / 隐藏明细列',
+        '<div class="pro7-wm-hint">点一下切换；菜单保持打开，勾错了可马上再点回来。</div>'
+        + colToggles.map((el) => checkboxItem(el, 'toggle', 'data-toggle')).join('')
+        + '<div class="pro7-wm-sep"></div><div class="pro7-wm-item" role="menuitem" tabindex="0" data-wm-reset="1"><span class="pro7-wm-ico">↩️</span><span class="pro7-wm-label">恢复默认列显示</span></div>');
+    }
+    if (otherToggles.length) {
+      html += subHtml('other', '🔧', '其他显示选项', otherToggles.map((el) => checkboxItem(el, 'toggle', 'data-toggle')).join(''));
+    }
+    if (hasSection('cols')) html += actHtml('goto-cols', '⚙️', '打开明细列设置…');
+    html += actHtml('unit-settings', '📏', '常用单位设置…');
+  }
+  if (!html) return;
+
+  const menu = document.createElement('div');
+  menu.className = 'pro7-ctx-menu pro7-wm' + (headerZone ? ' pro7-wm-headermenu' : '');
+  menu.setAttribute('role', 'menu');
+  menu.innerHTML = html;
+  document.body.appendChild(menu);
+  pro7ColMenuEl = menu;
+
+  const closeSubs = (except) => menu.querySelectorAll('.pro7-wm-item.open').forEach((x) => { if (x !== except) x.classList.remove('open'); });
+  const openSub = (item) => {
+    closeSubs(item);
+    item.classList.add('open');
+    const sub = item.querySelector(':scope > .pro7-wm-sub');
+    if (!sub) return;
+    const ir = item.getBoundingClientRect();
+    const sr = sub.getBoundingClientRect();
+    let left = ir.right - 2;
+    if (left + sr.width > window.innerWidth - 6) left = ir.left - sr.width + 2;
+    left = Math.max(6, Math.min(left, window.innerWidth - sr.width - 6));
+    let top = ir.top - 6;
+    if (top + sr.height > window.innerHeight - 6) top = window.innerHeight - 6 - sr.height;
+    top = Math.max(6, top);
+    sub.style.left = left + 'px';
+    sub.style.top = top + 'px';
+  };
+  [...menu.children].forEach((child) => {
+    if (!child.classList.contains('pro7-wm-item')) return;
+    if (child.classList.contains('has-sub')) {
+      child.addEventListener('mouseenter', () => openSub(child));
+      child.addEventListener('click', (e) => { if (e.target === child || !e.target.closest('.pro7-wm-sub')) { e.preventDefault(); openSub(child); } });
+    } else {
+      child.addEventListener('mouseenter', () => closeSubs(null));
+    }
+  });
+  menu.addEventListener('mouseleave', () => closeSubs(null));
+
+  // 点击带 ✓ 的选项：切换但不关闭菜单，勾错可以马上再点回来
+  menu.querySelectorAll('[data-ctx-key]').forEach((btn) => {
+    btn.onclick = (e) => {
+      e.stopPropagation();
+      const key = btn.getAttribute('data-ctx-key');
+      const kind = btn.getAttribute('data-ctx-kind');
+      const cb = host.querySelector((kind === 'meta' ? '[data-meta-hide="' : '[data-toggle="') + key + '"]');
+      if (!cb) return;
+      cb.checked = !cb.checked;
+      btn.classList.toggle('on', cb.checked);
+      btn.setAttribute('aria-checked', cb.checked ? 'true' : 'false');
+      const tick = btn.querySelector('.pro7-wm-check');
+      if (tick) tick.textContent = cb.checked ? '✓' : '';
+      cb.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+  });
+  menu.querySelectorAll('[data-wm-goto]').forEach((el) => {
+    el.onclick = (e) => { e.stopPropagation(); const k = el.getAttribute('data-wm-goto'); pro7CloseColMenu(); pro7GotoFormSection(k); };
+  });
+  menu.querySelectorAll('[data-wm-reset]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const doc = state.doc;
+      if (!doc) return;
+      pro7CloseColMenu();
+      host.querySelectorAll('[data-toggle]').forEach((cb) => { delete doc[cb.getAttribute('data-toggle')]; });
+      scheduleAutosave();
+      renderForm(host, state._refreshPreview);
+      if (state._refreshPreview) state._refreshPreview();
+      toast.ok('已恢复默认列显示', 1800);
+    };
+  });
+  menu.querySelectorAll('[data-wm-reset-head]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      if (!state.doc) return;
+      pro7CloseColMenu();
+      delete state.doc.metaHidden;
+      scheduleAutosave();
+      renderForm(host, state._refreshPreview);
+      if (state._refreshPreview) state._refreshPreview();
+      toast.ok('已恢复默认头部显示字段', 1800);
+    };
+  });
+  menu.querySelectorAll('[data-wm-act]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const act = el.getAttribute('data-wm-act');
+      if (act === 'goto-cols') { pro7CloseColMenu(); pro7GotoFormSection('cols'); return; }
+      if (act === 'unit-settings') { pro7CloseColMenu(); pro7OpenUnitPrefsDialog(); return; }
+      if (rowIndex < 0) return;
+      if (act === 'edit-row') { pro7CloseColMenu(); pro7FocusItemRow(rowIndex); return; }
+      const fake = document.createElement('button');
+      fake.setAttribute('data-row', String(rowIndex));
+      pro7CloseColMenu();
+      if (act === 'save-item') {
+        handleAction('save-one-product', fake, null, host, state._refreshPreview || (() => {}));
+      } else if (act === 'del-row') {
+        handleAction('row-del', fake, null, host, state._refreshPreview || (() => {}));
+        toast.ok('已删除第 ' + (rowIndex + 1) + ' 条商品（Ctrl+Z 可撤销）', 2600);
+      } else if (act === 'copy-row') {
+        handleAction('row-copy', fake, null, host, state._refreshPreview || (() => {}));
+      }
+    };
+  });
+  menu.querySelectorAll('[data-wm-add]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const mode = el.getAttribute('data-wm-add');
+      pro7CloseColMenu();
+      if (mode === 'pick') handleAction('pick-product', document.createElement('button'), null, host, state._refreshPreview || (() => {}));
+      else handleAction('add-row', document.createElement('button'), null, host, state._refreshPreview || (() => {}));
+    };
+  });
+  menu.querySelectorAll('[data-wm-del]').forEach((el) => {
+    el.onclick = (e) => {
+      e.stopPropagation();
+      const i = Number(el.getAttribute('data-wm-del'));
+      const doc = state.doc;
+      if (!doc || !doc.items || !(i >= 0 && i < doc.items.length)) return;
+      pro7CloseColMenu();
+      const fake = document.createElement('button');
+      fake.setAttribute('data-row', String(i));
+      handleAction('row-del', fake, null, host, state._refreshPreview || (() => {}));
+      toast.ok('已删除第 ' + (i + 1) + ' 条商品（Ctrl+Z 可撤销）', 2600);
+    };
+  });
+
+  // 键盘回车触发高亮项
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target && e.target.classList && e.target.classList.contains('pro7-wm-item')) { e.preventDefault(); e.target.click(); }
+  });
+
+  const r = menu.getBoundingClientRect();
+  menu.style.left = Math.max(8, Math.min(ev.clientX, window.innerWidth - r.width - 8)) + 'px';
+  menu.style.top = Math.max(8, Math.min(ev.clientY, window.innerHeight - r.height - 8)) + 'px';
+}
+
+/* ===== 定制版七号 1.0.31：常用单位设置（可增、可删、可改默认） ===== */
+function pro7UnitDatalistHtml() {
+  return UNIT_GROUP_KEYS.map((k) =>
+    `<datalist id="pro7-unit-dl-${k}">${orderedUnitList(k).map((u) => `<option value="${esc(u)}"></option>`).join('')}</datalist>`).join('');
+}
+
+export function pro7RefreshUnitDatalists() {
+  for (const k of UNIT_GROUP_KEYS) {
+    const dl = document.getElementById(`pro7-unit-dl-${k}`);
+    if (dl) dl.innerHTML = orderedUnitList(k).map((u) => `<option value="${esc(u)}"></option>`).join('');
+  }
+}
+
+function pro7OpenUnitPrefsDialog() {
+  const wrap = document.createElement('div');
+  wrap.className = 'pro7-units-dialog';
+  const E = (v) => esc(String(v == null ? '' : v));
+  const draw = () => {
+    const prefs = getUnitPrefs();
+    wrap.innerHTML = `<div class="pro7-units-intro">★ = 默认单位：新建空白商品行 / 从产品库插入时优先使用。<br>✕ = 从常用建议中删除（已有单据用过的单位仍保留）。<br>也可以直接在明细表 Unit 格子里输入自定义单位，会自动加入这里。</div>`
+      + UNIT_GROUP_KEYS.map((k) => {
+        const def = UNIT_GROUP_DEFS[k];
+        const list = orderedUnitList(k);
+        const cur = prefs[k].default;
+        return `<section class="pro7-units-group" data-unit-group="${k}">
+          <div class="pro7-units-hd"><b>${E(def.label)}</b><span>${E(def.hint)} · 当前默认：<b>${E(cur)}</b></span></div>
+          <div class="pro7-units-list">${list.map((u) => `<span class="pro7-unit-chip${u === cur ? ' is-default' : ''}">
+            <button type="button" data-unit-star="${k}" data-unit-val="${E(u)}" title="${u === cur ? '当前默认单位' : '设为默认单位'}">${u === cur ? '★' : '☆'}</button>
+            <span class="name">${E(u)}${UNIT_CN[u] ? ` <small>${E(UNIT_CN[u])}</small>` : ''}</span>
+            <button type="button" data-unit-rm="${k}" data-unit-val="${E(u)}" title="从常用建议中删除">✕</button>
+          </span>`).join('')}</div>
+          <div class="pro7-units-add">
+            <input type="text" data-unit-new="${k}" placeholder="输入自定义${E(def.label)}，按回车添加" autocomplete="off" />
+            <button type="button" class="btn btn-sm" data-unit-addbtn="${k}">＋ 添加</button>
+          </div>
+        </section>`;
+      }).join('')
+      + `<div class="pro7-units-foot"><button type="button" class="btn btn-sm" data-unit-reset>恢复默认单位列表</button></div>`;
+
+    wrap.querySelectorAll('[data-unit-star]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.getAttribute('data-unit-star');
+        const u = b.getAttribute('data-unit-val');
+        setDefaultUnit(k, u);
+        pro7RefreshUnitDatalists();
+        draw();
+        toast.ok(`默认${UNIT_GROUP_DEFS[k].label}已设为「${u}」`, 1800);
+      };
+    });
+    wrap.querySelectorAll('[data-unit-rm]').forEach((b) => {
+      b.onclick = () => {
+        const k = b.getAttribute('data-unit-rm');
+        const u = b.getAttribute('data-unit-val');
+        const r = removeUnit(k, u);
+        if (!r.ok) { toast.warn(r.reason === 'last' ? '每一类至少要保留一个单位' : '这个单位已经不在列表里了', 2200); return; }
+        pro7RefreshUnitDatalists();
+        draw();
+        toast.ok(`已从常用建议删除「${u}」`, 1600);
+      };
+    });
+    wrap.querySelectorAll('[data-unit-addbtn]').forEach((b) => {
+      const addFromInput = () => {
+        const k = b.getAttribute('data-unit-addbtn');
+        const inp = wrap.querySelector(`[data-unit-new="${k}"]`);
+        const v = String(inp && inp.value || '').trim();
+        if (!v) { toast.info('先输入要添加的单位', 1600); if (inp) inp.focus(); return; }
+        const r = addUnit(k, v);
+        if (r === 'exists') { toast.info(`「${v}」已经在${UNIT_GROUP_DEFS[k].label}里了`, 1800); return; }
+        pro7RefreshUnitDatalists();
+        draw();
+        toast.ok(`已添加${UNIT_GROUP_DEFS[k].label}「${v}」`, 1600);
+        const again = wrap.querySelector(`[data-unit-new="${k}"]`); if (again) again.focus();
+      };
+      b.onclick = addFromInput;
+      const inp = wrap.querySelector(`[data-unit-new="${b.getAttribute('data-unit-addbtn')}"]`);
+      if (inp) inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addFromInput(); } });
+    });
+    const rb = wrap.querySelector('[data-unit-reset]');
+    if (rb) rb.onclick = () => { resetUnitPrefs(); pro7RefreshUnitDatalists(); draw(); toast.ok('已恢复内置常用单位', 1800); };
+  };
+  draw();
+  const footer = document.createElement('div');
+  footer.style.cssText = 'display:flex;justify-content:flex-end';
+  const close = document.createElement('button');
+  close.type = 'button'; close.className = 'btn btn-sm'; close.textContent = '关闭';
+  footer.appendChild(close);
+  const ref = openModal({ title: '📏 常用单位设置', body: wrap, footer, width: '700px' });
+  close.onclick = () => ref.close();
+}
+
 function renderItemsSection(doc) {
 
 
@@ -1561,6 +1954,7 @@ function renderItemsSection(doc) {
       ? `<button class="btn btn-sm btn-primary" data-act="pick-decl">📋 从产品库勾选</button>`
       : ''}
     <button class="btn btn-sm btn-accent" data-act="add-row">${t('btn.addRow')}</button>
+    <button class="btn btn-sm" data-act="unit-settings" title="管理常用单位：设默认单位、添加自定义单位、删除不用的单位">📏 常用单位</button>
     <button class="btn btn-sm" data-act="save-used-products" title="把本单明细里用过的产品一键存进产品库（已存在的同型号/同名跳过）">💾 一键保存到产品库</button>
   </div>`;
 
@@ -1661,13 +2055,15 @@ function renderItemsSection(doc) {
   const totalsHtml = tierOn
     ? `<div class="items-total pro7-tier-nofoot">🏷 阶梯报价单：<b>不显示合计</b>（Total Qty / TOTAL AMOUNT 等不印在报价单上）</div>`
     : totals;
-  return `<section class="items-wrap${state.itemsCompact ? ' compact' : ''}${tierOn ? ' pro7-tier-on' : ''}" data-section="items">${head}
+  // 阶梯报价的编辑表必须保持表格形态：数量档填在表头，不能切成卡片模式（否则表头/梯度输入会消失）
+  const compactCls = (!tierOn && state.itemsCompact) ? ' compact' : '';
+  return `<section class="items-wrap${compactCls}${tierOn ? ' pro7-tier-on' : ''}" data-section="items">${head}
     ${tierBar}
     ${memoryBar}
     ${tierTools}
     ${mergeBar}
     <div class="items-scroll"><table class="item-table${tierOn ? ' pro7-tier-table' : ''}"><thead><tr>${th}</tr></thead>
-    <tbody id="itemBody">${rows}</tbody></table></div>${moreBar}${totalsHtml}</section>`;
+    <tbody id="itemBody">${rows}</tbody></table></div>${moreBar}${totalsHtml}${pro7UnitDatalistHtml()}</section>`;
 }
 
 /**
@@ -1777,14 +2173,14 @@ function itemRowHtml(it, i, doc, cols) {
       }
       case 'unit':
         return `<td class="col-unit">${field(lb,
-          `<select data-bind="items.${i}.unit" title="${esc(tipFor('unit'))}">${UNITS.map((u) => `<option value="${u}"${u === it.unit ? ' selected' : ''}>${esc(UNIT_CN[u] ? `${u}（${UNIT_CN[u]}）` : u)}</option>`).join('')}</select>`)}</td>`;
+          `<input type="text" list="pro7-unit-dl-unit" data-unit-kind="unit" data-change="1" autocomplete="off" data-bind="items.${i}.unit" title="${esc(tipFor('unit'))}" value="${esc(it.unit || getDefaultUnit('unit'))}" />`)}</td>`;
       case 'qty': {
         // 装箱单：这一列是「件数（箱数）」，和包装单位配对，绑定到 ctns
         if (docMeta(doc.type).mode === 'packing') {
           return `<td class="col-qty">${field(lb,
             `<div class="unit-pair">
               <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-bind="items.${i}.ctns" data-cast="number" title="${esc(tipFor('ctns'))}" value="${esc(it.ctns ?? '')}" />
-              <select data-bind="items.${i}.packUnit" title="包装单位">${PACK_UNITS.map((u) => `<option value="${u}"${u === (it.packUnit || DEFAULT_PACK_UNIT) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
+              <input type="text" list="pro7-unit-dl-packUnit" data-unit-kind="packUnit" data-change="1" autocomplete="off" data-bind="items.${i}.packUnit" title="包装单位" value="${esc(it.packUnit || getDefaultUnit('packUnit'))}" />
             </div>`)}</td>`;
         }
         return `<td class="col-qty">${field(lb,
@@ -1797,7 +2193,7 @@ function itemRowHtml(it, i, doc, cols) {
         return `<td class="col-qty">${field(lb,
           `<div class="unit-pair">
             <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-bind="items.${i}.ctns" data-cast="number" title="${esc(tipFor('ctns'))}" value="${esc(it.ctns ?? '')}" />
-            <select data-bind="items.${i}.packUnit" title="包装单位">${PACK_UNITS.map((u) => `<option value="${u}"${u === (it.packUnit || DEFAULT_PACK_UNIT) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
+            <input type="text" list="pro7-unit-dl-packUnit" data-unit-kind="packUnit" data-change="1" autocomplete="off" data-bind="items.${i}.packUnit" title="包装单位" value="${esc(it.packUnit || getDefaultUnit('packUnit'))}" />
           </div>`)}</td>`;
       case 'nw':
       case 'gw':
@@ -1805,7 +2201,7 @@ function itemRowHtml(it, i, doc, cols) {
         return `<td class="col-num">${field(lb,
           `<div class="unit-pair">
             <input type="text" inputmode="decimal" autocomplete="off" data-num="1" data-bind="items.${i}.${c.key}" data-cast="number" title="${esc(tipFor(c.key))}" value="${esc(it[c.key] ?? '')}" />
-            <select data-bind="items.${i}.weightUnit" title="重量单位">${WEIGHT_UNITS.map((u) => `<option value="${u}"${u === (it.weightUnit || DEFAULT_WEIGHT_UNIT) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
+            <input type="text" list="pro7-unit-dl-weightUnit" data-unit-kind="weightUnit" data-change="1" autocomplete="off" data-bind="items.${i}.weightUnit" title="重量单位" value="${esc(it.weightUnit || getDefaultUnit('weightUnit'))}" />
           </div>`)}</td>`;
       case 'marks':
       case 'domesticSource':
@@ -1823,7 +2219,7 @@ function itemRowHtml(it, i, doc, cols) {
         return `<td class="col-num">${field(lb,
           `<div class="unit-pair"${isCm ? ' style="gap:2px"' : ''}>
             ${cmInputs}
-            <select data-bind="items.${i}.measUnit" title="体积单位">${MEAS_UNITS.map((u) => `<option value="${u}"${u === (it.measUnit || DEFAULT_MEAS_UNIT) ? ' selected' : ''}>${esc(u)}</option>`).join('')}</select>
+            <input type="text" list="pro7-unit-dl-measUnit" data-unit-kind="measUnit" data-change="1" autocomplete="off" data-bind="items.${i}.measUnit" title="体积单位" value="${esc(it.measUnit || getDefaultUnit('measUnit'))}" />
           </div>`)}</td>`;
       }
       default:
@@ -2154,6 +2550,12 @@ function bindFormEvents(host, onRefreshPreview) {
   /* 数字框限流：把非法字符（中文、字母、多个小数点…）挡在输入阶段 */
   guardNumberInputs(host);
 
+  /* 定制版七号 1.0.23：在明细表表头点右键，直接勾选 / 取消要显示的列（字段） */
+  if (!host.__pro7CtxMenuBound) {
+    host.__pro7CtxMenuBound = true;
+    host.addEventListener('contextmenu', pro7OpenColMenu);
+  }
+
   /* 列顺序前移：把该列在自己前面那列之前 */
   host.querySelectorAll('[data-colup]').forEach((b) => {
     b.onclick = (e) => {
@@ -2288,6 +2690,16 @@ function bindFormEvents(host, onRefreshPreview) {
         if (v.length >= 2) rememberValue(path, v).catch(() => null);
       });
     }
+  });
+
+  /* 在 Unit 格子里手输的新单位：失焦时自动加入常用单位建议 */
+  host.querySelectorAll('[data-unit-kind]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const k = el.getAttribute('data-unit-kind');
+      const v = String(el.value || '').trim();
+      if (!v) return;
+      if (addUnit(k, v) === 'added') pro7RefreshUnitDatalists();
+    });
   });
 
   /* 复选框标志 */
@@ -2445,6 +2857,7 @@ function bindFormEvents(host, onRefreshPreview) {
       try { recalcDoc(doc2); } catch (err) {}
       scheduleAutosave();
       renderForm(host, onRefreshPreview);
+      try { syncItemsLayout(); } catch (err) {}
       if (onRefreshPreview) onRefreshPreview();
     });
   });
@@ -2594,8 +3007,29 @@ export function refreshItemsTable() {
       scheduleAutosave();
       if (onRefresh) onRefresh();
     };
-    // select 用 change，input 用 input
-    el.addEventListener(el.tagName === 'SELECT' ? 'change' : 'input', handler);
+    // select 用 change，input 用 input；自定义单位框按 change 处理，避免每敲一个字就重绘
+    const evt = (el.getAttribute('data-change') || el.tagName === 'SELECT') ? 'change' : 'input';
+    el.addEventListener(evt, () => {
+      handler();
+      if (/^items\.\d+\.measUnit$/.test(path)) {
+        renderForm(host, onRefresh);
+        if (onRefresh) onRefresh();
+        scheduleAutosave();
+        return;
+      }
+      if (el.getAttribute('data-rerender')) {
+        renderForm(host, onRefresh);
+        if (onRefresh) onRefresh();
+        scheduleAutosave();
+      }
+    });
+  });
+  body.querySelectorAll('[data-unit-kind]').forEach((el) => {
+    el.addEventListener('change', () => {
+      const k = el.getAttribute('data-unit-kind');
+      const v = String(el.value || '').trim();
+      if (v && addUnit(k, v) === 'added') pro7RefreshUnitDatalists();
+    });
   });
   body.querySelectorAll('[data-act]').forEach((el) => {
     el.addEventListener('click', (e) => handleAction(el.getAttribute('data-act'), el, e, host, onRefresh));
@@ -2964,8 +3398,16 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
       }
       break;
     }
+    case 'unit-settings': {
+      pro7OpenUnitPrefsDialog();
+      break;
+    }
     case 'add-row': {
       const freshRow = emptyItem(doc.items.length);
+      freshRow.unit = getDefaultUnit('unit');
+      freshRow.packUnit = getDefaultUnit('packUnit');
+      freshRow.weightUnit = getDefaultUnit('weightUnit');
+      freshRow.measUnit = getDefaultUnit('measUnit');
       if (pro7IsTierQuote(doc)) { try { pro7InitItemTier(doc, freshRow, 0); } catch (err) {} }
       doc.items.push(freshRow);
       recalcDoc(doc);
@@ -2977,11 +3419,8 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
     }
     case 'row-del': {
       const i = Number(el.getAttribute('data-row'));
-      if (doc.items.length <= 1) {
-        doc.items[0] = emptyItem(0);
-        if (pro7IsTierQuote(doc)) { try { pro7InitItemTier(doc, doc.items[0], 0); } catch (err) {} }
-      }
-      else doc.items.splice(i, 1);
+      // 定制版七号 1.0.23：删掉最后一行后就留空（不再自动补一个空白行）
+      if (i >= 0 && i < doc.items.length) doc.items.splice(i, 1);
       doc.items.forEach((it, k) => { it.order = k; });
       recalcDoc(doc);
       refreshItemsTable();
@@ -3211,7 +3650,7 @@ async function handleAction(act, el, e, host, onRefreshPreview) {
             description: r.name || r.description || '',
             model: r.model || '',
             hsCode: r.hsCode || '',
-            unit: r.unit || 'pc',
+            unit: r.unit || getDefaultUnit('unit'),
             unitPrice: num(r.unitPrice) || num(r.price) || 0,
             qty: 0,
             photo: r.photo || '',
@@ -3634,13 +4073,13 @@ export function openProductEditor(id, seed, onDone) {
     { key: 'name', label: `${t('f.description')}（必填）`, value: data.name || data.description || '', span: 2, placeholder: '例如 Stainless Steel Ball Valve 1/2 inch' },
     { key: 'model', label: t('f.model'), value: data.model || '' },
     { key: 'hsCode', label: t('f.hsCode'), value: data.hsCode || '', tip: '清关用的海关编码，填一次以后复用' },
-    { key: 'unit', label: t('f.unit'), type: 'select', value: data.unit || 'pc', options: unitOptions(UNITS) },
+    { key: 'unit', label: t('f.unit'), type: 'select', value: data.unit || getDefaultUnit('unit'), options: unitOptions(unitChoices('unit', data.unit)) },
     { key: 'unitPrice', label: t('f.unitPrice'), type: 'number', value: data.unitPrice ?? '' },
-    { key: 'packUnit', label: '包装单位', type: 'select', value: data.packUnit || DEFAULT_PACK_UNIT, options: unitOptions(PACK_UNITS), tip: '装箱单「件数」用的单位' },
-    { key: 'weightUnit', label: '重量单位', type: 'select', value: data.weightUnit || DEFAULT_WEIGHT_UNIT, options: unitOptions(WEIGHT_UNITS) },
+    { key: 'packUnit', label: '包装单位', type: 'select', value: data.packUnit || getDefaultUnit('packUnit'), options: unitOptions(unitChoices('packUnit', data.packUnit)), tip: '装箱单「件数」用的单位' },
+    { key: 'weightUnit', label: '重量单位', type: 'select', value: data.weightUnit || getDefaultUnit('weightUnit'), options: unitOptions(unitChoices('weightUnit', data.weightUnit)) },
     { key: 'gw', label: t('f.gw'), type: 'number', value: data.gw ?? '' },
     { key: 'nw', label: t('f.nw'), type: 'number', value: data.nw ?? '' },
-    { key: 'measUnit', label: '体积单位', type: 'select', value: data.measUnit || DEFAULT_MEAS_UNIT, options: unitOptions(MEAS_UNITS) },
+    { key: 'measUnit', label: '体积单位', type: 'select', value: data.measUnit || getDefaultUnit('measUnit'), options: unitOptions(unitChoices('measUnit', data.measUnit)) },
     { key: 'meas', label: t('f.meas'), type: 'number', value: data.meas ?? '' },
     /* ---- 申报要素（报关资料用；存一次，做申报要素表时勾选自动带出来）---- */
     { key: 'material', label: '材质（申报要素）', value: data.material || '', placeholder: '如 不锈钢' },

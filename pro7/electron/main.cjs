@@ -208,6 +208,15 @@ function createWindow() {
     }
   });
 
+  // 1.0.25：预览里的文字可以像网页/Word 一样拖选后右键复制（Ctrl+C 亦可）
+  win.webContents.on('context-menu', (event, params) => {
+    if (!params.selectionText || !params.selectionText.trim()) return;
+    const menu = Menu.buildFromTemplate([
+      { label: '复制', role: 'copy' },
+    ]);
+    menu.popup({ window: win });
+  });
+
   win.on('closed', () => { win = null; });
 }
 

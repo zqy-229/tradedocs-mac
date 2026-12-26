@@ -719,7 +719,7 @@ function renderPlItems(doc, tpl) {
   //（规格/描述竖着一个字一行的坑就是这么来的）。这里和别的版式统一用 colWidth。
   const plColgroup = `<colgroup>${cols.map((c) => `<col style="${colWidth(c.key, 'pl', cols)}">`).join('')}</colgroup>`;
 
-  return `<table class="doc-table pl-table">
+  return `<table class="doc-table pl-table" data-pro7-items="1">
     ${plColgroup}
     <thead>
       <tr>${head1.join('')}</tr>
@@ -826,7 +826,8 @@ function renderItems(doc, tpl) {
   const cols = itemColumns(doc.type, doc)
     .filter((c) => !drop.has(c.key))
     .filter((c) => !tierOn || !['qty', 'unitPrice', 'discount', 'amount'].includes(c.key));
-  const tierCols = tierOn ? pro7TierCols(doc).filter((c) => c.q > 0) : [];
+  // 数量档一列都不能少（哪怕某个档位还没填数量，也照样占列，避免“有时显示 / 有时不显示”）
+  const tierCols = tierOn ? pro7TierCols(doc) : [];
   const meta = docMeta(doc.type);
 
   // 单价 / 金额列在表头带上币种（如「单价 (USD)」）：
@@ -850,11 +851,18 @@ function renderItems(doc, tpl) {
       ? `<th colspan="${tierCols.length}" class="tier-th-group">${esc((isZh ? '单价' : 'Unit Price') + curTxt)}</th>`
       : '';
     const qtyThRow = tierCols.length
-      ? `<tr>${tierCols.map((c) => `<th class="num tier-th-qty">${esc(qty(c.q))}</th>`).join('')}</tr>`
+      ? `<tr>${tierCols.map((c) => `<th class="num tier-th-qty">${esc(c.q > 0 ? qty(c.q) : '—')}</th>`).join('')}</tr>`
       : '';
     headHtml = `<thead><tr>${baseTh}${groupTh}</tr>${qtyThRow}</thead>`;
   }
   const shownCols = new Set(cols.map((c) => c.key));
+  // 定制版七号：右侧预览明细表可直接点击修改。
+  // data-edit-field 对应 state.doc.items[i] 的字段路径；data-edit-num 表示按数字解析。
+  const EDIT_NUM_KEYS = new Set(['qty', 'unitPrice', 'discount', 'nw', 'gw', 'meas', 'ctns']);
+  const editAttr = (i, key) => {
+    const numeric = EDIT_NUM_KEYS.has(key) || /^tierPrices\./.test(key);
+    return ` data-edit-field="items.${i}.${key}" contenteditable="plaintext-only" spellcheck="false" title="点击直接修改"${numeric ? ' data-edit-num="1" inputmode="decimal"' : ''}`;
+  };
   const rows = doc.items.map((it, i) => {
     const tds = cols.map((c) => {
       // 按行隐藏：这一行的这个格子留空（编号与品名不允许隐藏，否则整行没法看）
@@ -867,7 +875,7 @@ function renderItems(doc, tpl) {
         case 'photo':
           return `<td class="ctr">${it.photo ? `<img class="line-photo" src="${it.photo}" alt="" />` : ''}</td>`;
         case 'description': {
-          const parts = [escLines(it.description || '')];
+          const parts = [`<span class="pro7-inline-desc"${editAttr(i, 'description')} data-edit-multiline="1">${escLines(it.description || '')}</span>`];
           // 产品规格：真实报价单会为规格开很多列，A4 竖版放不下 → 按语义压成 3 组 + 1 行样品价
           const { groups, sample } = specLines(it, tbl, labels, { size: shownCols.has('size') });
           if (groups.length) {
@@ -882,36 +890,36 @@ function renderItems(doc, tpl) {
           return `<td class="desc">${parts.join('')}</td>`;
         }
         case 'unit':
-          return `<td class="ctr">${esc(it.unit || '')}</td>`;
+          return `<td class="ctr"${editAttr(i, 'unit')}>${esc(it.unit || '')}</td>`;
         case 'qty':
-          return `<td class="num">${meta.mode === 'packing' ? qty(it.ctns || it.qty) : qty(it.qty)}</td>`;
+          return `<td class="num"${editAttr(i, 'qty')}>${meta.mode === 'packing' ? qty(it.ctns || it.qty) : qty(it.qty)}</td>`;
         case 'unitPrice':
-          return `<td class="num">${money(it.unitPrice)}</td>`;
+          return `<td class="num"${editAttr(i, 'unitPrice')}>${money(it.unitPrice)}</td>`;
         case 'discount':
-          return `<td class="num">${num(it.discount) ? money(it.discount) : ''}</td>`;
+          return `<td class="num"${editAttr(i, 'discount')}>${num(it.discount) ? money(it.discount) : ''}</td>`;
         case 'amount':
           return `<td class="num">${money(it.amount)}</td>`;
         case 'origin':
           // 明细没填就退回单据级的原产国（报关单常整单同一个原产国）
-          return `<td class="ctr">${esc(it.origin || doc.countryOfOrigin || '')}</td>`;
+          return `<td class="ctr"${editAttr(i, 'origin')}>${esc(it.origin || doc.countryOfOrigin || '')}</td>`;
         case 'dest':
-          return `<td class="ctr">${esc(it.dest || doc.destinationCountry || doc.destination || '')}</td>`;
+          return `<td class="ctr"${editAttr(i, 'dest')}>${esc(it.dest || doc.destinationCountry || doc.destination || '')}</td>`;
         case 'nw':
         case 'gw':
-          return `<td class="num">${w3(it[c.key], it.weightUnit)}</td>`;
+          return `<td class="num"${editAttr(i, c.key)}>${w3(it[c.key], it.weightUnit)}</td>`;
         case 'meas':
           if (it.measUnit === 'cm') {
             const L = num(it.ctnL), W = num(it.ctnW), H = num(it.ctnH);
             return `<td class="num">${(L || W || H) ? `${L}×${W}×${H} cm` : ''}</td>`;
           }
-          return `<td class="num">${v4(it[c.key], it.measUnit)}</td>`;
+          return `<td class="num"${editAttr(i, c.key)}>${v4(it[c.key], it.measUnit)}</td>`;
         default:
-          return `<td>${esc(it[c.key] || '')}</td>`;
+          return `<td${editAttr(i, c.key)}>${esc(it[c.key] || '')}</td>`;
       }
     }).join('');
     const tierTds = tierCols.map((c) => {
       const p = num((Array.isArray(it.tierPrices) ? it.tierPrices : [])[c.i]);
-      return `<td class="num tier-price-cell">${p > 0 ? money(p) : ''}</td>`;
+      return `<td class="num tier-price-cell"${editAttr(i, `tierPrices.${c.i}`)}>${p > 0 ? money(p) : ''}</td>`;
     }).join('');
     return `<tr>${tds}${tierTds}</tr>`;
   }).join('');
@@ -963,7 +971,7 @@ function renderItems(doc, tpl) {
     }
   }
 
-  return `<table class="doc-table${tierOn ? ' doc-tier-table' : ''}">
+  return `<table class="doc-table${tierOn ? ' doc-tier-table' : ''}" data-pro7-items="1">
     ${headHtml}
     <tbody>${rows}</tbody>
     ${tierOn ? '' : `<tfoot><tr>${footCols}</tr></tfoot>`}

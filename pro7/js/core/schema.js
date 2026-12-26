@@ -559,7 +559,7 @@ export function newDoc(type, opts = {}) {
     notify: emptyParty(),
     sameAsBuyerConsignee: true,
     bank: emptyBank(),
-    items: [emptyItem(0)],
+    items: [],
     totals: { totalQty: 0, totalAmount: 0, totalNw: 0, totalGw: 0, totalMeas: 0 },
     contractClauses: [],
     preparedBy: '',
@@ -813,9 +813,10 @@ export function migrateDoc(doc) {
   merged.notify = { ...emptyParty(), ...(doc.notify || {}) };
   merged.bank = { ...emptyBank(), ...(doc.bank || {}) };
   merged.totals = { totalQty: 0, totalAmount: 0, totalNw: 0, totalGw: 0, totalMeas: 0, ...(doc.totals || {}) };
-  merged.items = Array.isArray(doc.items) && doc.items.length
+  // 定制版七号 1.0.23：新单据默认不再带空白商品行；老单据原样保留（包括空数组）
+  merged.items = Array.isArray(doc.items)
     ? doc.items.map((it, i) => ({ ...emptyItem(i), ...it, order: i }))
-    : [emptyItem(0)];
+    : [];
   merged.contractClauses = Array.isArray(doc.contractClauses) ? doc.contractClauses : [];
   if (!merged.docLang) merged.docLang = 'en';
   // 注意：不再给 countryOfOrigin 兜底 'CHINA' —— 用户要求新建单据是**真空白**，

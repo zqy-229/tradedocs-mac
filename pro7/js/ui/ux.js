@@ -98,6 +98,11 @@ export function buildTodoPanel(host, mount) {
 export function bindPreviewToForm(paper, formHost) {
   if (!paper || !formHost) return;
   paper.onclick = (e) => {
+    // 预览明细表格中的可编辑单元格：点击就是把光标放进去，不要跳到左侧表单
+    if (e.target && e.target.closest && e.target.closest('#paper [data-edit-field]')) return;
+    // 预览里的文字支持拖选复制：有选区时不要抢焦点、不要清掉选区
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && String(sel).trim()) return;
     const target = e.target.closest('td, div, span, p, li');
     if (!target) return;
     const text = (target.textContent || '').replace(/\s+/g, ' ').trim();

@@ -8,8 +8,8 @@
  *    排查「装了新版怎么还是旧界面」这类问题时非常有用。
  * ============================================================= */
 
-export const APP_VERSION = '1.0.22';
-export const BUILD_DATE = '2026-12-23';
+export const APP_VERSION = '1.0.33';
+export const BUILD_DATE = '2026-12-26';
 
 import { esc, clone, bytes, timeAgo, today } from './core/util.js';
 import * as db from './core/db.js';
@@ -18,7 +18,7 @@ import { t, applyI18n, setUiLang, UI_LANGS } from './core/i18n.js';
 import { DOC_LANGS, CURRENCIES, CURRENCY_CN, getTemplate, langOptionLabel } from './core/templates.js';
 import { DOC_TYPES, docMeta, emptyParty, emptyItem, incotermsList, visibleDocTypes, isDocTypeHidden, HIDDEN_DOC_TYPES, docLangChoices, isFixedFormatDoc, fallbackDocLang } from './core/schema.js';
 import { recalcDoc } from './core/calc.js';
-import { pro7IsTierQuote, pro7TierCols, pro7TiersFromMatrix, pro7SyncItemTiers, pro7SyncDocTiers, pro7InitItemTier } from './core/tier.js';
+import { pro7IsTierQuote, pro7TierCols, pro7TiersFromMatrix, pro7SyncItemTiers, pro7SyncDocTiers, pro7InitItemTier, pro7TierPriceAtQty } from './core/tier.js';
 import { fillSample } from './core/sample.js';
 import { validateDoc, countByLevel, summaryText } from './core/validate.js';
 import * as store from './core/store.js';
@@ -30,7 +30,8 @@ import { EDITION, formatLeft as licFormatLeft, TRIAL_HOURS as LIC_TRIAL_HOURS } 
 import { openModal, confirmModal, promptModal, hasOpenModal } from './ui/modal.js';
 import { decorateSections, buildTodoPanel, bindPreviewToForm } from './ui/ux.js';
 import { mountSectionNav } from './ui/sec-nav.js';
-import { renderForm, initPhotoInputs, syncItemsLayout, openCustomerEditor, openProductEditor, openClauseEditor, openProfileEditor, openProfilePicker, openBankEditor, saveSellerAsProfile, bindEmptyStateNew } from './ui/form.js';
+import { renderForm, initPhotoInputs, syncItemsLayout, openCustomerEditor, openProductEditor, openClauseEditor, openProfileEditor, openProfilePicker, openBankEditor, saveSellerAsProfile, bindEmptyStateNew, pro7OpenColMenu, pro7RefreshUnitDatalists } from './ui/form.js';
+import { addUnit as pro7AddUnitToPrefs } from './core/unit-prefs.js';
 import { openDocCenter as openDocCenterPage } from './ui/doc-center.js';
 /* 工具箱模块已移除 */
 import { renderDocument } from './doc/render.js';
@@ -78,6 +79,36 @@ function cacheEls() {
 
 /* ============================ 初始化 ============================ */
 
+/**
+ * 1.0.31 一次性修正：1.0.30 之前从阶梯报价单生成的合同/PI/CI 等，
+ * 明细里已经带了 priceTiers 阶梯记忆，但生成当时没有按 qty 落到 unitPrice。
+ * 仅针对「来源是已开启阶梯报价格的报价单」的历史单据做一次修正，并立即落库；
+ * 只改一次（localStorage 记标记），不会覆盖用户以后手动改的单价。
+ */
+async function pro7RepairGeneratedTierPricesOnce() {
+  const mark = 'tradedocs-pro7-tier-price-repair-v1';
+  try { if (localStorage.getItem(mark)) return; } catch (err) { return; }
+  let fixed = 0;
+  for (const doc of (state.docs || [])) {
+    if (!doc || doc.type === 'quotation' || !Array.isArray(doc.items)) continue;
+    const src = (state.docs || []).find((x) => x.id === doc.sourceDocId);
+    if (!src || src.type !== 'quotation' || src.tierPricing !== true) continue;
+    let dirty = false;
+    for (const it of doc.items) {
+      const tierPrice = pro7TierPriceAtQty(it.priceTiers, it.qty);
+      if (tierPrice != null && tierPrice > 0 && Number(it.unitPrice) !== tierPrice) {
+        it.unitPrice = tierPrice;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      try { recalcDoc(doc); await db.saveDoc(doc); fixed++; } catch (err) { console.warn('阶梯记忆修正失败', err); }
+    }
+  }
+  try { localStorage.setItem(mark, '1'); } catch (err) { /* 忽略 */ }
+  if (fixed) console.info('[pro7] 已按阶梯记忆修正 ' + fixed + ' 张历史单据的当前档位价');
+}
+
 async function boot() {
   cacheEls();
   enableDocTabScroll();
@@ -91,6 +122,7 @@ async function boot() {
     console.error(err);
     toast.err(`本地数据库初始化失败：${err.message}`);
   }
+  try { await pro7RepairGeneratedTierPricesOnce(); } catch (err) { console.warn(err); }
 
   // 授权/激活功能已移除：导出 PDF、打印、导出 Word/Excel 等一律免费
   bindGlobalEvents();
@@ -815,7 +847,7 @@ function bindRail() {
   };
 
   const map = [
-    ['railNew', () => newDocument(activeType())],
+    ['railNew', () => pro7OpenNewDocDialog(activeType())],
     ['railGenerate', openGenerateModal],
     ['railDuplicate', duplicateCurrent],
     ['railBack', goBackDoc],
@@ -910,7 +942,7 @@ function renderFirstRunGuide(host) {
     b.onclick = () => {
       const v = b.getAttribute('data-first');
       if (v === 'help') openHelp();
-      else newDocument(v);
+      else pro7OpenNewDocDialog(v);
     };
   });
 }
@@ -1078,6 +1110,107 @@ function pro7UndoDo() {
   toast.ok('已撤销上一步（还剩 ' + pro7Undo.stack.length + ' 步）', 1800);
 }
 
+/* ===== 定制版七号 1.0.26：右侧预览的明细表格直接点进去改 ===== */
+function pro7BindPreviewInlineEdit() {
+  const paper = el.paper;
+  if (!paper || paper.__pro7InlineEditBound) return;
+  paper.__pro7InlineEditBound = true;
+  let commitTimer = 0;
+  const cellOf = (t) => (t && t.closest ? t.closest('#paper [data-edit-field]') : null);
+  const plain = (cell) => String(cell.innerText == null ? (cell.textContent || '') : cell.innerText)
+    .replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
+  const parseNum = (raw) => {
+    const n = Number(String(raw).replace(/[,\s，]/g, ''));
+    return Number.isFinite(n) ? n : 0;
+  };
+  const writeCell = (cell) => {
+    const path = cell.getAttribute('data-edit-field') || '';
+    const parts = path.split('.');
+    const doc = state.doc;
+    if (!doc || parts[0] !== 'items') return;
+    const it = doc.items && doc.items[Number(parts[1])];
+    if (!it) return;
+    const raw = plain(cell);
+    let changed = false;
+    if (parts.length === 4 && parts[2] === 'tierPrices') {
+      const ci = Number(parts[3]);
+      if (!Array.isArray(it.tierPrices)) it.tierPrices = [];
+      const val = parseNum(raw);
+      if (Number(it.tierPrices[ci]) !== val) { it.tierPrices[ci] = val; changed = true; }
+      try { pro7SyncItemTiers(doc, it); } catch (e) {}
+    } else if (parts.length === 3) {
+      const key = parts[2];
+      if (cell.hasAttribute('data-edit-num')) {
+        const val = parseNum(raw);
+        if (Number(it[key]) !== val) { it[key] = val; changed = true; }
+      } else {
+        const val = cell.hasAttribute('data-edit-multiline')
+          ? raw.replace(/[ \t]+\n/g, '\n').replace(/\n+$/g, '').trim()
+          : raw.replace(/\s+/g, ' ').trim();
+        if (String(it[key] || '') !== val) { it[key] = val; changed = true; }
+      }
+    }
+    if (!changed) return;
+    // 直接在预览表格 Unit 格子里输入的自定义单位，也自动收进常用建议
+    if (parts.length === 3 && parts[2] === 'unit') {
+      const u = String(it.unit || '').trim();
+      if (u && pro7AddUnitToPrefs('unit', u) === 'added') { try { pro7RefreshUnitDatalists(); } catch (e) {} }
+    }
+    // 数量改了 → 沿用原有「达到某数量档位就取对应单价」规则
+    if (parts.length === 3 && parts[2] === 'qty' && !pro7IsTierQuote(doc)) {
+      const tierPrice = pro7TierPriceAtQty(it.priceTiers, it.qty);
+      if (tierPrice != null) it.unitPrice = tierPrice;
+    }
+    try { recalcDoc(doc); } catch (e) {}
+    try { store.scheduleAutosave(); } catch (e) {}
+  };
+  const commitNow = () => {
+    commitTimer = 0;
+    const ae = document.activeElement;
+    if (ae && ae.closest && ae.closest('#paper [data-edit-field]')) return; // 还在编辑下一格
+    try { renderForm(el.formHost, updatePreview); } catch (e) {}
+    try { updatePreview(); } catch (e) {}
+    try { store.scheduleAutosave(); } catch (e) {}
+  };
+  const scheduleCommit = () => {
+    if (commitTimer) clearTimeout(commitTimer);
+    commitTimer = setTimeout(commitNow, 160);
+  };
+  paper.addEventListener('focusin', (e) => {
+    const cell = cellOf(e.target);
+    if (!cell) return;
+    if (commitTimer) { clearTimeout(commitTimer); commitTimer = 0; }
+    cell.__pro7EditOrig = plain(cell);
+  });
+  paper.addEventListener('input', (e) => {
+    const cell = cellOf(e.target);
+    if (cell) writeCell(cell);
+  });
+  paper.addEventListener('keydown', (e) => {
+    const cell = cellOf(e.target);
+    if (!cell) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      cell.innerText = cell.__pro7EditOrig || '';
+      writeCell(cell);
+      cell.blur();
+    } else if (e.key === 'Enter' && !e.shiftKey && !cell.hasAttribute('data-edit-multiline')) {
+      e.preventDefault();
+      cell.blur();
+    }
+  });
+  paper.addEventListener('focusout', (e) => {
+    const cell = cellOf(e.target);
+    if (!cell) return;
+    writeCell(cell);
+    scheduleCommit();
+  });
+  // 预览明细表也能右键勾选显示/隐藏列；如果已经拖选文字，则保留原生「复制」菜单
+  paper.addEventListener('contextmenu', (e) => {
+    try { pro7OpenColMenu(e); } catch (err) {}
+  });
+}
+
 function renderPreview() {
   try { pro7UndoPush(); } catch (e) {}
   if (!state.doc) {
@@ -1119,6 +1252,7 @@ function renderPreview() {
     if (state._zoomBeforeFit) { const z = state._zoomBeforeFit; state._zoomBeforeFit = 0; setZoom(z); }
   }
   applyZoom();
+  try { pro7BindPreviewInlineEdit(); } catch (e) { /* 内联编辑绑定失败不影响预览 */ }
 }
 
 /* ============================ 预览语言下拉 ============================ */
@@ -1297,6 +1431,204 @@ async function newDocument(type, opts = {}) {
   toast.ok(`${t('msg.created')} ${t(`doc.${type}`)} ${doc.docNo}`);
   return doc;
 }
+
+﻿/* ============================================================
+ * 定制版七号 1.0.23：新建单据（ERP 式）
+ *   · 先选单据类型
+ *   · 可以直接点选客户库里的买方，也可以现场「＋ 新建客户」
+ *   · 可以选一张同类型的历史单据作参考，把它整张内容带过来（新单号、草稿、可改）
+ * ============================================================ */
+function pro7BuyerFromCustomer(c) {
+  const target = emptyParty();
+  ['address', 'city', 'state', 'zip', 'country', 'contact', 'tel', 'email', 'taxId', 'website', 'fax']
+    .forEach((k) => { if (c && c[k]) target[k] = c[k]; });
+  target.companyName = (c && (c.companyName || c.name)) || '';
+  return target;
+}
+
+function pro7ApplyCustomerToDoc(doc, c) {
+  if (!doc || !c) return;
+  const b = pro7BuyerFromCustomer(c);
+  doc.buyer = b;
+  if (doc.sameAsBuyerConsignee !== false) { doc.consignee = clone(b); doc.notify = clone(b); }
+}
+
+let pro7NewDocDlgOpen = false;
+function pro7OpenNewDocDialog(type0) {
+  if (pro7NewDocDlgOpen) return;
+  const types = visibleDocTypes();
+  if (!types.length) { toast.warn('没有可用的单据类型'); return; }
+  let curType = types.some((x) => x.type === type0) ? type0 : types[0].type;
+  let pickedCustomer = null;
+  let autoFill = true;
+
+  const E = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  const custName = (c) => String((c && (c.companyName || c.name)) || '').trim() || '(未命名客户)';
+  const hasItems = (d) => (d.items || []).some((it) => String((it && (it.description || it.model)) || '').trim());
+
+  /** 找到这个客户「之前用过的商品」所在的单据：
+   *  优先同类型；新建的不是报价单时，退而用该客户最近一次报价单。 */
+  const findCustomerAutoDoc = (cid, type) => {
+    if (!cid) return null;
+    const c = (state.customers || []).find((x) => x.id === cid);
+    if (!c) return null;
+    const names = [c.companyName, c.name].map((v) => String(v || '').trim().toLowerCase()).filter(Boolean);
+    if (!names.length) return null;
+    const docs = (state.docs || []).filter((d) => {
+      const bn = String((d.buyer && d.buyer.companyName) || '').trim().toLowerCase();
+      return d && names.includes(bn) && hasItems(d);
+    }).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    const same = docs.find((d) => d.type === type);
+    if (same) return same;
+    if (type !== 'quotation') return docs.find((d) => d.type === 'quotation') || null;
+    return null;
+  };
+  const currentAutoDoc = () => (autoFill && pickedCustomer ? findCustomerAutoDoc(pickedCustomer, curType) : null);
+
+  const body = document.createElement('div');
+  body.className = 'pro7-nd';
+  body.innerHTML = `
+    <div class="pro7-nd-top">
+      <label class="pro7-nd-typelbl">单据类型</label>
+      <select id="ndType" class="pro7-nd-typesel"></select>
+      <span class="pro7-nd-hint">新单号自动生成 · 状态为草稿 · 创建后都可直接修改</span>
+    </div>
+    <div class="pro7-nd-grid">
+      <section class="pro7-nd-panel">
+        <div class="pro7-nd-panelhead"><div class="pro7-nd-paneltitle"><span class="pro7-nd-panelico">👤</span><div><b>客户 / 买方信息</b><small>选择客户后，自动带入买方资料</small></div></div><button type="button" class="btn btn-sm" id="ndNewCust">＋ 新建客户</button></div>
+        <input type="search" id="ndCustSearch" class="pro7-nd-search" placeholder="搜索客户：名称 / 联系人 / 电话 / 国家" autocomplete="off" />
+        <div id="ndCustList" class="pro7-nd-list"></div>
+        <div id="ndCustPick" class="pro7-nd-picked"></div>
+      </section>
+      <section class="pro7-nd-panel">
+        <div class="pro7-nd-panelhead pro7-nd-autohead">
+          <div class="pro7-nd-paneltitle"><span class="pro7-nd-panelico">📦</span><div><b>自动带入历史商品</b><small>同客户最近一张单据 · 价格与阶梯一并带入</small></div></div>
+          <label class="pro7-nd-switch" title="取消后新建单据只带入客户买方资料，不带商品"><input type="checkbox" id="ndAutoFill" checked /><span class="pro7-nd-switch-track"><span class="pro7-nd-switch-knob"></span></span><span class="pro7-nd-switch-txt">自动带入</span></label>
+        </div>
+        <div id="ndAutoBox" class="pro7-nd-auto"></div>
+      </section>
+    </div>
+    <div id="ndTip" class="pro7-nd-tip"></div>
+    <div class="pro7-nd-actions">
+      <button type="button" class="btn" id="ndCancel">取消</button>
+      <button type="button" class="btn btn-primary btn-lg" id="ndOk">✓ 创建新单据</button>
+    </div>`;
+
+  pro7NewDocDlgOpen = true;
+  const ref = openModal({ title: '📝 新建单据', body, width: '920px', onClose: () => { pro7NewDocDlgOpen = false; } });
+  const q = (id) => body.querySelector('#' + id);
+  q('ndType').innerHTML = types.map((d) => `<option value="${E(d.type)}"${d.type === curType ? ' selected' : ''}>${E((d.icon || '') + ' ' + t(`doc.${d.type}`))}</option>`).join('');
+
+  const renderTip = () => {
+    const tip = q('ndTip');
+    if (!tip) return;
+    const c = pickedCustomer ? (state.customers || []).find((x) => x.id === pickedCustomer) : null;
+    const src = currentAutoDoc();
+    if (c && src) {
+      const n = (src.items || []).filter((it) => String((it && (it.description || it.model)) || '').trim()).length;
+      tip.textContent = `👤 已选客户「${custName(c)}」→ 自动带入该客户上一次 ${t(`doc.${src.type}`)} ${src.docNo || ''} 的全部内容（${n} 行商品、价格 / 阶梯、条款等）；新单号重新生成、状态草稿，可直接修改。`;
+    } else if (c) {
+      tip.textContent = `👤 已选客户「${custName(c)}」：新单带入这个客户的买方信息。该客户还没有可带入的历史商品，商品明细为空白，创建后手动添加。`;
+    } else {
+      tip.textContent = '先选一个客户：选中后会自动把该客户上一次的单据（商品、价格、阶梯等）带进新单。不选客户也可以直接创建空白新单；所有单据都不再预置空白商品行。';
+    }
+  };
+
+  const renderAuto = () => {
+    const box = q('ndAutoBox');
+    if (!box) return;
+    const c = pickedCustomer ? (state.customers || []).find((x) => x.id === pickedCustomer) : null;
+    if (!c) { box.innerHTML = '<div class="pro7-nd-empty">在左边选一个客户后，这里会显示自动带入的之前商品。</div>'; return; }
+    if (!autoFill) { box.innerHTML = '<div class="pro7-nd-empty">已关闭「自动带入」。新单只带入客户买方资料，商品明细为空白。</div>'; return; }
+    const src = currentAutoDoc();
+    if (!src) { box.innerHTML = '<div class="pro7-nd-empty">这个客户还没有可带入的历史商品。新单商品明细为空白，可手动添加。</div>'; return; }
+    const items = (src.items || []).filter((it) => String((it && (it.description || it.model)) || '').trim());
+    const rows = items.slice(0, 30).map((it) => {
+      const priceBit = src.tierPricing && Array.isArray(it.tierPrices) && it.tierPrices.some((p) => Number(p) > 0)
+        ? '阶梯价 ' + it.tierPrices.map((p) => (Number(p) > 0 ? Number(p) : '—')).join(' / ')
+        : (Number(it.unitPrice) ? '单价 ' + it.unitPrice : '');
+      return `<div class="pro7-nd-auto-row"><span class="nm">${E(it.description || it.model || '')}</span><span class="sub">${E([it.model, it.qty ? it.qty + ' ' + (it.unit || '') : '', priceBit].filter(Boolean).join(' · '))}</span></div>`;
+    }).join('');
+    box.innerHTML = `<div class="pro7-nd-auto-hd"><span class="pro7-nd-src">📄 取自 <b>${E(src.docNo || '（无编号）')}</b></span>${src.tierPricing ? '<span class="pro7-rq-badge">阶梯报价</span>' : ''}<span class="pro7-nd-autometa">${E(src.date || '')} · ${items.length} 行</span></div>`
+      + `<div class="pro7-nd-autolist">${rows}${items.length > 30 ? `<div class="pro7-nd-empty">… 还有 ${items.length - 30} 行</div>` : ''}</div>`
+      + `<div class="pro7-nd-picked">创建后：整张单据内容会带来（买方、商品、条款、阶梯等），单号新取、状态草稿，可继续修改。</div>`;
+  };
+
+  const renderCust = () => {
+    const list = q('ndCustList');
+    if (!list) return;
+    const kw = String(q('ndCustSearch').value || '').trim().toLowerCase();
+    const all = (state.customers || []).slice().sort((a, b) => custName(a).localeCompare(custName(b), 'zh'));
+    const hit = all.filter((c) => !kw || [custName(c), c.contact, c.tel, c.email, c.country, c.city]
+      .some((x) => String(x || '').toLowerCase().includes(kw)));
+    const rows = [`<button type="button" class="pro7-nd-item${!pickedCustomer ? ' selected' : ''}" data-nd-cust=""><span class="nm">— 不指定客户（空白新建）—</span></button>`];
+    hit.forEach((c) => {
+      const src = findCustomerAutoDoc(c.id, curType);
+      rows.push(`<button type="button" class="pro7-nd-item${pickedCustomer === c.id ? ' selected' : ''}" data-nd-cust="${E(c.id)}">
+        <span class="nm">${E(custName(c))}${src ? ' <span style="font-weight:400;font-size:11.5px;color:#8a5a00">· 有历史单据</span>' : ''}</span>
+        <span class="sub">${E([c.contact, c.tel, c.email, c.country].filter(Boolean).join(' · '))}</span></button>`);
+    });
+    if (!hit.length) rows.push('<div class="pro7-nd-empty">没有匹配的客户，点右上「＋ 新建客户」</div>');
+    list.innerHTML = rows.join('');
+    list.querySelectorAll('[data-nd-cust]').forEach((btn) => {
+      btn.onclick = () => { pickedCustomer = btn.getAttribute('data-nd-cust') || null; renderCust(); renderAuto(); renderTip(); };
+    });
+    const cur = pickedCustomer ? (state.customers || []).find((c) => c.id === pickedCustomer) : null;
+    q('ndCustPick').innerHTML = cur
+      ? `已选客户：<b>${E(custName(cur))}</b>${cur.contact ? ' · ' + E(cur.contact) : ''}${cur.tel ? ' · ' + E(cur.tel) : ''}`
+      : '未指定客户';
+  };
+
+  q('ndType').onchange = (e) => { curType = e.target.value; renderCust(); renderAuto(); renderTip(); };
+  q('ndCustSearch').oninput = renderCust;
+  q('ndAutoFill').onchange = (e) => { autoFill = !!e.target.checked; renderAuto(); renderTip(); };
+  q('ndNewCust').onclick = () => {
+    openCustomerEditor(null, null, (row) => {
+      if (row && row.id) pickedCustomer = row.id;
+      renderCust(); renderAuto(); renderTip();
+    });
+  };
+  q('ndCancel').onclick = () => ref.close();
+  q('ndOk').onclick = async () => {
+    const okBtn = q('ndOk');
+    const cust = pickedCustomer ? (state.customers || []).find((c) => c.id === pickedCustomer) || null : null;
+    const src = autoFill && cust ? findCustomerAutoDoc(cust.id, curType) : null;
+    okBtn.disabled = true;
+    try {
+      if (src) {
+        pushNav(state.doc && state.doc.id);
+        let doc = null;
+        if (src.type === curType) doc = await store.duplicateDoc(src.id);
+        else doc = await store.generateFrom(src, curType);
+        if (!doc) throw new Error('复制历史单据失败');
+        if (cust) pro7ApplyCustomerToDoc(doc, cust);
+        recalcDoc(doc);
+        await store.persistDoc(doc);
+        state.doc = doc; state.lastType = doc.type; state._formView = 'doc';
+        ref.close();
+        renderAll(); renderRevisionList(); renderHistoryButtons();
+        toast.ok(`已新建 ${t(`doc.${doc.type}`)} ${doc.docNo}：自动带入 ${src.docNo || '上次单据'} 的 ${(src.items || []).length} 行商品和内容，可直接修改`, 3800);
+      } else {
+        const doc = await newDocument(curType, cust ? { buyer: pro7BuyerFromCustomer(cust) } : {});
+        if (cust) {
+          if (doc.sameAsBuyerConsignee !== false) { doc.consignee = clone(doc.buyer); doc.notify = clone(doc.buyer); }
+          recalcDoc(doc);
+          await store.persistDoc(doc);
+        }
+        state._formView = 'doc';
+        ref.close();
+        renderAll();
+      }
+    } catch (err) {
+      console.warn('新建单据失败', err);
+      toast.warn('新建单据失败：' + String((err && err.message) || err), 4200);
+      okBtn.disabled = false;
+    }
+  };
+
+  renderCust(); renderAuto(); renderTip();
+}
+
 
 async function duplicateCurrent() {
   if (!state.doc) { toast.warn(t('msg.needDoc')); return; }
@@ -2271,7 +2603,7 @@ function openHelp() {
   body.querySelectorAll('[data-help-act]').forEach((b) => {
     b.onclick = () => {
       const act = b.getAttribute('data-help-act');
-      if (act === 'new') { ref.close(); newDocument(activeType()); }
+      if (act === 'new') { ref.close(); pro7OpenNewDocDialog(activeType()); }
       else if (act === 'lang') { ref.close(); $('previewLang').focus(); $('previewLang').click(); }
       else if (act === 'backup') { ref.close(); openSettings(); }
       else if (act === 'bigtext') { toggleBigText(); }
@@ -3085,7 +3417,7 @@ document.addEventListener('change', (e) => {
   if (!prevDocs.length) return;
   setTimeout(() => { try { if (state.doc && state.doc.id === doc.id) pro7ReuseQuoteDialog(); } catch (err) {} }, 0);
 });
-  $('btnNew').onclick = () => newDocument(activeType());
+  $('btnNew').onclick = () => pro7OpenNewDocDialog(activeType());
   if (!window.__pro7UndoKey) { window.__pro7UndoKey = true; window.addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'z' && !e.shiftKey) { const tg = e.target; if (tg && (tg.tagName === 'INPUT' || tg.tagName === 'TEXTAREA' || tg.isContentEditable)) return; e.preventDefault(); pro7UndoDo(); } }); }
   if (!document.getElementById('btnCloseDoc')) {
     const cb = document.createElement('button'); cb.id='btnCloseDoc'; cb.type='button'; cb.className='btn btn-sm'; cb.textContent='✕ 关闭单据'; cb.title='关闭当前打开的单据（已自动保存，可在单据中心/草稿找回）';
@@ -3158,7 +3490,7 @@ document.addEventListener('change', (e) => {
   $('btnSettings').onclick = openSettings;
   $('drawerDraftsClose').onclick = closeDrawers;
   $('drawerLibraryClose').onclick = closeDrawers;
-  $('drawerNew').onclick = () => newDocument(activeType());
+  $('drawerNew').onclick = () => pro7OpenNewDocDialog(activeType());
 
   $('draftSearch').oninput = (e) => renderDraftList(e.target.value);
   // 回车打开最相关的那一条（编号输全时，第一条就是精准命中）
@@ -3205,13 +3537,15 @@ document.addEventListener('change', (e) => {
   if ($('fontReset')) $('fontReset').onclick = () => applyDocFontScale(1);
   if ($('panLeft')) $('panLeft').onclick = () => panBy(-1);
   if ($('panRight')) $('panRight').onclick = () => panBy(1);
-  /* 按住预览拖动 = 平移（预览是只读的，不会影响输入） */
+  /* 按住 Alt 拖动（或鼠标中键拖动）才平移；普通左键拖动在预览里用来选中文字复制 */
   {
     const sc = el.previewScroll;
     let dragging = false, sx = 0, sy = 0, sl = 0, st = 0, moved = false;
     sc.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0) return;
+      const panDrag = e.button === 1 || (e.button === 0 && e.altKey);
+      if (!panDrag) return;
       if (sc.scrollWidth <= sc.clientWidth + 2 && sc.scrollHeight <= sc.clientHeight + 2) return;
+      e.preventDefault();
       dragging = true; moved = false;
       sx = e.clientX; sy = e.clientY; sl = sc.scrollLeft; st = sc.scrollTop;
       sc.classList.add('is-panning');
@@ -3594,7 +3928,7 @@ document.addEventListener('change', (e) => {
 
   // 图片上传（LOGO / 产品图）
   initPhotoInputs(updatePreview);
-  bindEmptyStateNew((type) => newDocument(type));
+  bindEmptyStateNew((type) => pro7OpenNewDocDialog(type));
 
   // 快捷键：Ctrl/Cmd + S 保存，Ctrl/Cmd + P 打印
   document.addEventListener('keydown', (e) => {

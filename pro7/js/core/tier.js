@@ -95,11 +95,45 @@ export function pro7EnableTier(doc) {
   doc.tierPricing = true;
 }
 
-/** 关闭「阶梯报价」：矩阵里的数据保留（重新开启还在），但不再按档自动取价 */
+/** 关闭「阶梯报价」：矩阵里的数据保留（重新开启还在）。
+ *  1.0.23 起把矩阵折算成 priceTiers 留在行上 → 普通模式下填数量也能自动按档取价。 */
 export function pro7DisableTier(doc) {
   if (!doc) return;
   doc.tierPricing = false;
-  (doc.items || []).forEach((it) => { it.priceTiers = []; });
+  pro7SyncDocTiers(doc);
+}
+
+/**
+ * 兜底整理阶梯矩阵的形状（1.0.23）：
+ *   · 不论单据是从历史/备份/复制/套用哪种方式来的，只要有 tierPricing，
+ *     每个商品行的 tierPrices 一定补齐到和 tierQs 同长度
+ *   · 如果整行 tierPrices 全空、但行上还带着旧的 priceTiers，就按当时的数量档还原各档价
+ * 这样就不会出现「明明开着阶梯报价，有时候某些列 / 某些行却是空的」。
+ */
+export function pro7EnsureTierShape(doc) {
+  if (!doc || doc.type !== 'quotation' || !doc.tierPricing) return;
+  if (!Array.isArray(doc.tierQs) || !doc.tierQs.length) doc.tierQs = PRO7_DEFAULT_TIER_QS.slice();
+  const qs = doc.tierQs;
+  (doc.items || []).forEach((it) => {
+    if (!it) return;
+    if (!Array.isArray(it.tierPrices)) it.tierPrices = [];
+    const allEmpty = it.tierPrices.every((v) => v === '' || v === undefined || v === null);
+    if (allEmpty) {
+      const old = Array.isArray(it.priceTiers) ? it.priceTiers.slice().sort((a, b) => num(a.min) - num(b.min)) : [];
+      qs.forEach((q, i) => {
+        let p = 0;
+        const qq = num(q);
+        if (old.length) { let hit = null; for (const t of old) { if (qq >= num(t.min)) hit = t; } if (hit) p = num(hit.price); }
+        if (!p) p = num(it.unitPrice) || 0;
+        if (p > 0) it.tierPrices[i] = p;
+      });
+    }
+    for (let i = 0; i < qs.length; i++) {
+      if (it.tierPrices[i] === undefined || it.tierPrices[i] === null) it.tierPrices[i] = '';
+    }
+    if (it.tierPrices.length > qs.length) it.tierPrices.length = qs.length;
+    pro7SyncItemTiers(doc, it);
+  });
 }
 
 /** 在阶梯数组里按数量取对应档价；没有命中返回 null */

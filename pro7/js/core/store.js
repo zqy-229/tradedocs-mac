@@ -13,7 +13,7 @@ import { fillSample } from './sample.js';
 import { recalcDoc } from './calc.js';
 import { getTemplate, tableLabels } from './templates.js';
 import { setUiLang, getUiLang, t } from './i18n.js';
-import { pro7SyncDocTiers } from './tier.js';
+import { pro7SyncDocTiers, pro7TierPriceAtQty } from './tier.js';
 
 const SETTING_KEYS = {
   uiLang: 'uiLang',
@@ -516,6 +516,7 @@ export async function duplicateDoc(id) {
   copy.createdAt = Date.now();
   copy.updatedAt = Date.now();
   copy.sourceDocId = src.id;
+  delete copy.demoTag;                 // 复制出来的历史单据不再算「示例母单」
   copy.status = DOC_STATUS.DRAFT;      // 副本从草稿开始，确认无误再另存
   copy.savedAt = 0;
   await db.saveDoc(copy);
@@ -595,7 +596,11 @@ export async function generateFrom(source, targetType) {
   doc.seller = clone(src.seller);
   doc.bank = clone(src.bank || emptyBank());
 
-  // 产品明细（保留图片与 HS 编码，方便 CI/PL 复用）
+  // 阶梯报价：先把矩阵价同步成「数量达到某档 → 取某价」的 priceTiers，再随明细带入目标单据
+  if (src.tierPricing === true && Array.isArray(src.tierQs) && src.tierQs.length) {
+    try { pro7SyncDocTiers(src); } catch (err) { /* 忽略 */ }
+  }
+  // 产品明细（保留图片与 HS 编码，方便 CI/PL 复用；priceTiers 也随 clone 一起带入，后续改数量仍会自动落档）
   doc.items = (src.items || []).map((it, i) => ({
     ...emptyItem(i),
     ...clone(it),
@@ -604,6 +609,12 @@ export async function generateFrom(source, targetType) {
     // 装箱单需要箱数，默认 1 箱并沿用重量体积
     ctns: it.ctns || 1,
   }));
+  // 生成合同时源报价单的 qty 可能已经落在某一档，但 unitPrice 还是旧基础价 →
+  // 生成后立即按当前 qty 命中对应的阶梯价，不要等用户再改一次数量才变。
+  for (const it of doc.items) {
+    const tierPrice = pro7TierPriceAtQty(it.priceTiers, it.qty);
+    if (tierPrice != null && tierPrice > 0) it.unitPrice = tierPrice;
+  }
 
   // 条款：按目标单据类型决定，避免带入无关内容
   // ⚠️ 判断顺序要紧：合同也带银行信息（withBank / withContract 同时为 true），

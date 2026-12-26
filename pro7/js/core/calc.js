@@ -5,6 +5,7 @@
 
 import { num, round } from './util.js';
 import { docMeta } from './schema.js';
+import { pro7EnsureTierShape } from './tier.js';
 
 /** 单行金额：数量 × 单价 − 行折扣（折扣可选，报给客户的报价单常用这一列） */
 export function lineAmount(item) {
@@ -20,6 +21,7 @@ export function lineAmount(item) {
  */
 export function recalcDoc(doc) {
   if (!doc) return doc;
+  try { pro7EnsureTierShape(doc); } catch (err) { /* 兜底整理失败不影响重算 */ }
   const meta = docMeta(doc.type);
   const mode = meta.mode;
   // 报关单也要按「箱数 × 每箱重量」汇总毛净重（表头填的是整票的件数 / 毛重 / 净重）
