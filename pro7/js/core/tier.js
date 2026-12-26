@@ -53,6 +53,54 @@ export function pro7SyncDocTiers(doc) {
   (doc.items || []).forEach((it) => pro7SyncItemTiers(doc, it));
 }
 
+/** 一行商品身上的阶梯记忆（只保留有效档位，按数量升序） */
+export function pro7ItemPriceMemory(it) {
+  const arr = Array.isArray(it && it.priceTiers) ? it.priceTiers : [];
+  return arr
+    .filter((t) => t && num(t.min) > 0 && num(t.price) > 0)
+    .map((t) => ({ min: num(t.min), price: num(t.price) }))
+    .sort((a, b) => a.min - b.min);
+}
+
+/** 取一行的阶梯记忆；老数据 priceTiers 为空时，从矩阵（数量档 × 各档价格）补算 */
+export function pro7ItemPriceMemoryFromDoc(owner, it) {
+  const direct = pro7ItemPriceMemory(it);
+  if (direct.length) return direct;
+  if (owner && Array.isArray(owner.tierQs) && it && Array.isArray(it.tierPrices) && it.tierPrices.length) {
+    return pro7TiersFromMatrix(owner, it);
+  }
+  return [];
+}
+
+export function pro7DocHasPriceMemory(doc) {
+  if (!doc || !Array.isArray(doc.items)) return false;
+  return doc.items.some((it) => pro7ItemPriceMemoryFromDoc(doc, it).length > 0);
+}
+
+/** 同一客户的其它单据，按最近编辑时间排序（不含当前单据） */
+export function pro7CustomerMemoryCandidates(doc, docs) {
+  const key = String((doc && doc.buyer && doc.buyer.companyName) || '').trim().toLowerCase();
+  if (!key) return [];
+  return (Array.isArray(docs) ? docs : [])
+    .filter((x) => x && x.id !== doc.id && String((x.buyer && x.buyer.companyName) || '').trim().toLowerCase() === key)
+    .sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+}
+
+/**
+ * 该客户最近一条「带价格记忆」的记录：
+ *   · 优先该客户最近一张带阶梯记忆的报价单（价格梯度通常是在这里维护的）
+ *   · 其次任意一张有价格记忆的同客户单据
+ *   · 最后才是该客户最近一张报价单（普通单价也可以沿用）
+ */
+export function pro7BestCustomerMemoryDoc(doc, docs) {
+  const list = pro7CustomerMemoryCandidates(doc, docs);
+  return list.find((x) => pro7IsTierQuote(x) && pro7DocHasPriceMemory(x))
+    || list.find((x) => x.type === 'quotation' && pro7DocHasPriceMemory(x))
+    || list.find((x) => pro7DocHasPriceMemory(x))
+    || list.find((x) => x.type === 'quotation')
+    || null;
+}
+
 /**
  * 初始化 / 补齐一行的矩阵价。
  *   · 已有矩阵价（重新开启阶梯报价）→ 保留

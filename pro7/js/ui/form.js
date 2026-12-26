@@ -14,7 +14,7 @@ import {
 } from '../core/store.js';
 import { docMeta, itemColumns, columnsHiddenByRows, emptyItem, emptyParty, incotermsList, DOC_TYPES, DOC_HINTS, COL_SWITCHES, columnDefault, visibleDocTypes, usesTermsField, docLangChoices, CONTAINER_TYPES } from '../core/schema.js';
 import { recalcDoc, costToPrice, otherFeeRows, rawOtherFeeRows } from '../core/calc.js';
-import { pro7IsTierQuote, pro7TierCols, pro7EnableTier, pro7DisableTier, pro7InitItemTier, pro7SyncDocTiers, pro7SyncItemTiers, pro7TiersFromMatrix, pro7TierPriceAtQty } from '../core/tier.js';
+import { pro7IsTierQuote, pro7TierCols, pro7EnableTier, pro7DisableTier, pro7InitItemTier, pro7SyncDocTiers, pro7SyncItemTiers, pro7TiersFromMatrix, pro7TierPriceAtQty, pro7BestCustomerMemoryDoc, pro7DocHasPriceMemory, pro7ItemPriceMemoryFromDoc } from '../core/tier.js';
 import {
   CURRENCIES, CURRENCY_SYMBOL, CURRENCY_CN, INCOTERMS_CN, UNITS, UNIT_CN,
   WEIGHT_UNITS, MEAS_UNITS, PACK_UNITS,
@@ -1511,20 +1511,19 @@ function pro7FormItemMatches(it, p) {
 
 /** 「该客户最近一次报价」提示条：自动读取最近报价的价格/阶梯供参考，按钮打开选择沿用弹窗 */
 function pro7CustomerMemoryHtml(doc) {
-  if (!doc || doc.type !== 'quotation') return '';
-  const cust = String((doc.buyer && doc.buyer.companyName) || '').trim().toLowerCase();
-  if (!cust) return '';
-  const prev = (state.docs || []).filter((x) => x.id !== doc.id && x.type === 'quotation'
-    && String((x.buyer && x.buyer.companyName) || '').trim().toLowerCase() === cust)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
+  if (!doc) return '';
+  const prev = pro7BestCustomerMemoryDoc(doc, state.docs || []);
   if (!prev) return '';
   const prevItems = (prev.items || []).filter((p) => String(p.description || p.model || '').trim());
   if (!prevItems.length) return '';
+  const tierRows = prevItems.filter((p) => pro7ItemPriceMemoryFromDoc(prev, p).length > 0).length;
   let hits = 0;
   (doc.items || []).forEach((it) => {
     if (it && String(it.description || it.model || '').trim() && prevItems.some((p) => pro7FormItemMatches(it, p))) hits++;
   });
-  return `<div class="pro7-memory-bar"><span>📒 该客户最近一次报价：<b>${esc(prev.docNo || '（无编号）')}</b>${prev.tierPricing ? ' <span class="pro7-rq-badge">阶梯报价</span>' : ''}${prev.date ? ` · ${esc(prev.date)}` : ''}${hits ? ` · 当前明细有 <b>${hits}</b> 行同款可参考` : ''}</span><button type="button" class="btn btn-sm" data-act="pro7-memory">查看 / 选择沿用</button></div>`;
+  const badge = prev.tierPricing ? ' <span class="pro7-rq-badge">阶梯报价</span>'
+    : (tierRows ? ' <span class="pro7-rq-badge" style="background:#0f766e">阶梯价记忆</span>' : '');
+  return `<div class="pro7-memory-bar"><span>📒 该客户最近价格记忆：<b>${esc(prev.docNo || '（无编号）')}</b>${badge}${prev.date ? ` · ${esc(prev.date)}` : ''}${tierRows ? ` · ${tierRows} 行带阶梯价` : ''}${hits ? ` · 当前明细有 <b>${hits}</b> 行同款可参考` : ''}</span><button type="button" class="btn btn-sm" data-act="pro7-memory">查看 / 选择沿用</button></div>`;
 }
 
 /** 编辑表的列：阶梯报价 = 普通列（图片 / 品名 / 规格 / 型号 / HS 编码 / 单位……）
@@ -2050,7 +2049,7 @@ function renderItemsSection(doc) {
       : '');
 
   const tierBar = doc.type === 'quotation' ? pro7TierBarHtml(tierOn) : '';
-  const memoryBar = doc.type === 'quotation' ? pro7CustomerMemoryHtml(doc) : '';
+  const memoryBar = hasItemsSection(doc.type) ? pro7CustomerMemoryHtml(doc) : '';
   const tierTools = tierOn ? pro7TierToolsHtml(doc) : '';
   const totalsHtml = tierOn
     ? `<div class="items-total pro7-tier-nofoot">🏷 阶梯报价单：<b>不显示合计</b>（Total Qty / TOTAL AMOUNT 等不印在报价单上）</div>`

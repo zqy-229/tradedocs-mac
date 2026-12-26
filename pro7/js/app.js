@@ -8,7 +8,7 @@
  *    排查「装了新版怎么还是旧界面」这类问题时非常有用。
  * ============================================================= */
 
-export const APP_VERSION = '1.0.33';
+export const APP_VERSION = '1.0.34';
 export const BUILD_DATE = '2026-12-26';
 
 import { esc, clone, bytes, timeAgo, today } from './core/util.js';
@@ -18,7 +18,7 @@ import { t, applyI18n, setUiLang, UI_LANGS } from './core/i18n.js';
 import { DOC_LANGS, CURRENCIES, CURRENCY_CN, getTemplate, langOptionLabel } from './core/templates.js';
 import { DOC_TYPES, docMeta, emptyParty, emptyItem, incotermsList, visibleDocTypes, isDocTypeHidden, HIDDEN_DOC_TYPES, docLangChoices, isFixedFormatDoc, fallbackDocLang } from './core/schema.js';
 import { recalcDoc } from './core/calc.js';
-import { pro7IsTierQuote, pro7TierCols, pro7TiersFromMatrix, pro7SyncItemTiers, pro7SyncDocTiers, pro7InitItemTier, pro7TierPriceAtQty } from './core/tier.js';
+import { pro7IsTierQuote, pro7TierCols, pro7TiersFromMatrix, pro7SyncItemTiers, pro7SyncDocTiers, pro7InitItemTier, pro7TierPriceAtQty, pro7ItemPriceMemory, pro7ItemPriceMemoryFromDoc, pro7DocHasPriceMemory, pro7CustomerMemoryCandidates, pro7BestCustomerMemoryDoc } from './core/tier.js';
 import { fillSample } from './core/sample.js';
 import { validateDoc, countByLevel, summaryText } from './core/validate.js';
 import * as store from './core/store.js';
@@ -1551,7 +1551,7 @@ function pro7OpenNewDocDialog(type0) {
     }).join('');
     box.innerHTML = `<div class="pro7-nd-auto-hd"><span class="pro7-nd-src">📄 取自 <b>${E(src.docNo || '（无编号）')}</b></span>${src.tierPricing ? '<span class="pro7-rq-badge">阶梯报价</span>' : ''}<span class="pro7-nd-autometa">${E(src.date || '')} · ${items.length} 行</span></div>`
       + `<div class="pro7-nd-autolist">${rows}${items.length > 30 ? `<div class="pro7-nd-empty">… 还有 ${items.length - 30} 行</div>` : ''}</div>`
-      + `<div class="pro7-nd-picked">创建后：整张单据内容会带来（买方、商品、条款、阶梯等），单号新取、状态草稿，可继续修改。</div>`;
+      + `<div class="pro7-nd-picked">创建后：带入买方、商品、条款等整张单据内容；同客户有更新的阶梯价记忆时会按最新阶梯价自动落档取价，单号新取、状态草稿，可继续修改。</div>`;
   };
 
   const renderCust = () => {
@@ -1601,17 +1601,22 @@ function pro7OpenNewDocDialog(type0) {
         if (src.type === curType) doc = await store.duplicateDoc(src.id);
         else doc = await store.generateFrom(src, curType);
         if (!doc) throw new Error('复制历史单据失败');
-        if (cust) pro7ApplyCustomerToDoc(doc, cust);
+        let memN = 0;
+        if (cust) {
+          pro7ApplyCustomerToDoc(doc, cust);
+          memN = pro7ApplyCustomerPriceMemoryToDoc(doc);
+        }
         recalcDoc(doc);
         await store.persistDoc(doc);
         state.doc = doc; state.lastType = doc.type; state._formView = 'doc';
         ref.close();
         renderAll(); renderRevisionList(); renderHistoryButtons();
-        toast.ok(`已新建 ${t(`doc.${doc.type}`)} ${doc.docNo}：自动带入 ${src.docNo || '上次单据'} 的 ${(src.items || []).length} 行商品和内容，可直接修改`, 3800);
+        toast.ok(`已新建 ${t(`doc.${doc.type}`)} ${doc.docNo}：自动带入 ${src.docNo || '上次单据'} 的 ${(src.items || []).length} 行商品和内容${memN ? `，并按该客户最新价格记忆落档 ${memN} 行` : ''}，可直接修改`, 4200);
       } else {
         const doc = await newDocument(curType, cust ? { buyer: pro7BuyerFromCustomer(cust) } : {});
         if (cust) {
           if (doc.sameAsBuyerConsignee !== false) { doc.consignee = clone(doc.buyer); doc.notify = clone(doc.buyer); }
+          try { pro7ApplyCustomerPriceMemoryToDoc(doc); } catch (err) {}
           recalcDoc(doc);
           await store.persistDoc(doc);
         }
@@ -3410,11 +3415,11 @@ document.addEventListener('input', (e) => {
 document.addEventListener('change', (e) => {
   const tg = e.target; if (!tg || !tg.getAttribute) return;
   if ((tg.getAttribute('data-bind') || '') !== 'buyer.companyName') return;
-  const doc = state.doc; if (!doc || doc.type !== 'quotation') return;
+  const doc = state.doc; if (!doc || !Array.isArray(doc.items)) return;
   const cust = String((doc.buyer && doc.buyer.companyName) || '').trim().toLowerCase();
   if (!cust) return;
-  const prevDocs = (state.docs || []).filter((x) => x.id !== doc.id && x.type === 'quotation' && String((x.buyer && x.buyer.companyName) || '').trim().toLowerCase() === cust).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  if (!prevDocs.length) return;
+  if (doc.type !== 'quotation' && !doc.items.length) return;   // 还没商品行时不打扰；加了商品后可点记忆条 / 客户价格记忆
+  if (!pro7BestCustomerMemoryDoc(doc, state.docs || [])) return;
   setTimeout(() => { try { if (state.doc && state.doc.id === doc.id) pro7ReuseQuoteDialog(); } catch (err) {} }, 0);
 });
   $('btnNew').onclick = () => pro7OpenNewDocDialog(activeType());
@@ -3425,7 +3430,7 @@ document.addEventListener('change', (e) => {
     const nb=document.getElementById('btnNew'); if(nb && nb.parentElement) nb.parentElement.insertBefore(cb, nb.nextSibling);
   }
   if (!document.getElementById('btnReuseQuote')) {
-    const rb = document.createElement('button'); rb.id='btnReuseQuote'; rb.type='button'; rb.className='btn btn-sm'; rb.textContent='📒 套用上次报价'; rb.title='同一客户：把上一次报价单里相同型号/品名的单价套用到当前单据';
+    const rb = document.createElement('button'); rb.id='btnReuseQuote'; rb.type='button'; rb.className='btn btn-sm'; rb.textContent='📒 客户价格记忆'; rb.title='同一客户：把历史报价里的阶梯价 / 上次价格套用到当前明细的相同型号或品名商品（可多选）';
     rb.onclick = pro7ReuseQuoteDialog; /* replaced old direct apply */ if (false) {
       const doc = state.doc; if (!doc) { toast.info('先打开一张单据'); return; }
       if (doc.type !== 'quotation') { toast.warn('仅报价单支持套用上次报价'); return; }
@@ -4136,18 +4141,52 @@ function pro7QuoteItemMatches(it, p) {
   return !!(d1 && d1 === d2);
 }
 
-/* 同客户报价记忆：自动读取该客户最近一次报价（普通单价 / 阶梯矩阵），勾选后沿用 */
+/**
+ * 定制版七号 1.0.34：客户级价格记忆。
+ * 不依赖单据类型，也不要求刚做过「一键生成」：
+ * 按买方公司名，在所有历史单据里从新到旧找同款商品最近一次阶梯记忆，
+ * 覆盖到当前普通单据（合同/PI/CI/普通报价…）的匹配行，并按当前数量立即落档取价。
+ * 只写当前单据，不改历史来源；阶梯报价矩阵本身不在这里覆盖。
+ */
+function pro7ApplyCustomerPriceMemoryToDoc(doc) {
+  if (!doc || !Array.isArray(doc.items) || !doc.items.length) return 0;
+  if (pro7IsTierQuote(doc)) return 0;
+  const memoryDocs = pro7CustomerMemoryCandidates(doc, state.docs || []).filter((d) => pro7DocHasPriceMemory(d));
+  // 价格记忆以「阶梯报价单」里的矩阵为最权威来源；合同/PI 里继承来的旧快照只在没有报价来源时兜底
+  const sources = [
+    ...memoryDocs.filter((d) => pro7IsTierQuote(d)),
+    ...memoryDocs.filter((d) => d.type === 'quotation' && !pro7IsTierQuote(d)),
+    ...memoryDocs.filter((d) => d.type !== 'quotation'),
+  ];
+  if (!sources.length) return 0;
+  let n = 0;
+  for (const it of doc.items) {
+    let tiers = null;
+    for (const sd of sources) {
+      const hit = (sd.items || []).find((p) => pro7QuoteItemMatches(it, p) && pro7ItemPriceMemoryFromDoc(sd, p).length);
+      if (!hit) continue;
+      const ts = pro7ItemPriceMemoryFromDoc(sd, hit);
+      if (ts.length) { tiers = ts; break; }
+    }
+    if (!tiers || !tiers.length) continue;
+    it.priceTiers = tiers.map((t) => ({ min: Number(t.min), price: Number(t.price) }));
+    const tp = pro7TierPriceAtQty(it.priceTiers, it.qty);
+    it.unitPrice = tp != null ? tp : (Number(tiers[0].price) || Number(it.unitPrice) || 0);
+    n++;
+  }
+  return n;
+}
+
+/* 同客户报价记忆：自动读取该客户最近价格记忆（普通单价 / 阶梯价），勾选后沿用 */
 function pro7ReuseQuoteDialog() {
   const doc = state.doc;
-  if (!doc || doc.type !== 'quotation') { toast.warn('仅报价单支持套用上次报价'); return; }
+  if (!doc) return;
   const cust = String((doc.buyer && doc.buyer.companyName) || '').trim().toLowerCase();
   if (!cust) { toast.warn('请先填客户（买方公司名）'); return; }
-  const prev = (state.docs || [])
-    .filter((x) => x.id !== doc.id && x.type === 'quotation' && String((x.buyer && x.buyer.companyName) || '').trim().toLowerCase() === cust)
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0];
-  if (!prev) { toast.warn('该客户还没有历史报价单'); return; }
+  const prev = pro7BestCustomerMemoryDoc(doc, state.docs || []);
+  if (!prev) { toast.warn('该客户还没有可沿用的价格记忆'); return; }
   const items = (prev.items || []).filter((p) => String(p.description || p.model || '').trim());
-  if (!items.length) { toast.warn('上次报价没有商品行'); return; }
+  if (!items.length) { toast.warn('该客户的历史价格记忆里没有商品行'); return; }
   const prevIsTier = !!(prev.type === 'quotation' && prev.tierPricing);
   const prevCols = prevIsTier ? pro7TierCols(prev).filter((c) => c.q > 0) : [];
   const docIsTier = pro7IsTierQuote(doc);
@@ -4172,12 +4211,12 @@ function pro7ReuseQuoteDialog() {
     return base + ts.map((t) => '<span class="pro7-rq-chip"><em>' + E(t.min) + '+</em>' + E(fmt(t.price)) + '</span>').join('');
   };
 
-  box.innerHTML = '<h3 style="margin:0 0 8px">📒 该客户最近一次报价：' + E(prev.docNo || '（无编号）')
+  box.innerHTML = '<h3 style="margin:0 0 8px">📒 该客户最近价格记忆：' + E(prev.docNo || '（无编号）')
     + (prevIsTier ? ' <span class="pro7-rq-badge">阶梯报价</span>' : '') + '</h3>'
     + '<div style="color:#64748b;margin-bottom:8px">客户：<b>' + E((prev.buyer && prev.buyer.companyName) || cust) + '</b> · 日期：' + E(prev.date || '—') + '。'
     + '勾选想沿用的商品，只会改勾选商品对应的行（按型号/品名匹配当前明细）。'
     + (docIsTier ? '当前是阶梯报价，会连同上次的数量档和各档单价一起沿用。' : (prevIsTier ? '上次是阶梯报价：套用后本行会带上各数量档的价格，填数量自动按对应档取价。' : '')) + '</div>'
-    + ((docIsTier && !prevIsTier) ? '<div style="background:#fff7e6;border:1px solid #fcd9a0;color:#8a5a00;border-radius:8px;padding:6px 10px;margin-bottom:8px">上次是普通报价，没有阶梯价；套用后各档先按上次单价填入，可在矩阵里逐档改成阶梯价。</div>' : '')
+    + ((docIsTier && !prevIsTier) ? '<div style="background:#fff7e6;border:1px solid #fcd9a0;color:#8a5a00;border-radius:8px;padding:6px 10px;margin-bottom:8px">上次来源没有阶梯矩阵：有阶梯记忆会按数量档自动回填各档单价；没有阶梯记忆则先按普通单价填入，可在矩阵里逐档改成阶梯价。</div>' : '')
     + items.map((p, i) => '<label class="pro7-rq-row"><input type="checkbox" data-reuse="' + i + '" checked style="width:auto" />'
       + '<span class="pro7-rq-name"><b>' + E(p.model || '') + '</b>' + (p.model ? ' · ' : '') + E(p.description || '')
       + (p.process ? '<small>加工内容：' + E(p.process) + '</small>' : '') + '</span>'
@@ -4221,10 +4260,14 @@ function pro7ReuseQuoteDialog() {
           pro7SyncItemTiers(doc, it);
         });
       } else {
-        // 上次是普通报价：各档先用上次的单价填充
+        // 上次不是阶梯矩阵：有 priceTiers 就按每个数量档取对应价填矩阵；没有阶梯记忆才用普通单价填
         (doc.items || []).forEach((it) => {
           const hit = findHit(it); if (!hit) return;
-          it.tierPrices = pro7TierCols(doc).map(() => (Number(hit.unitPrice) || 0) || '');
+          const ts = pro7ItemPriceMemoryFromDoc(prev, hit);
+          it.tierPrices = pro7TierCols(doc).map((c) => {
+            if (ts.length) { const p = pro7TierPriceAtQty(ts, c.q); if (p != null) return p; }
+            return (Number(hit.unitPrice) || 0) || '';
+          });
           if (!String(it.process || '').trim() && String(hit.process || '').trim()) it.process = hit.process;
           pro7SyncItemTiers(doc, it);
           n++;
