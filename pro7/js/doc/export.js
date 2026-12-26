@@ -52,7 +52,7 @@ function plainNumber(v) {
 function withUnit(v, unit, digits = 3) {
   const n = plainNumber(v);
   if (!n) return '';
-  return `${Number(n.toFixed(digits))} ${unit || ''}`.trim();
+  return `${Number(n.toFixed(Math.max(digits, 12)))} ${unit || ''}`.trim();
 }
 
 function humanType(type) {
@@ -293,7 +293,7 @@ export async function exportWord(doc) {
     rows: d.totals.map(([k, v]) => [
       k,
       typeof v === 'number' && !d.packing
-        ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        ? v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 12 })
         : v,
     ]),
     opts: { widths: [2, 1], align: ['left', 'right'] },

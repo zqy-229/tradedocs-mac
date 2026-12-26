@@ -59,7 +59,7 @@ export function formatDateDoc(s) {
 export function round(n, digits = 2) {
   const v = Number(n);
   if (!Number.isFinite(v)) return 0;
-  const d = Math.max(0, Math.min(10, Number(digits) || 0));
+  const d = Math.max(0, Math.min(12, Number(digits) || 0));
   const sign = v < 0 ? -1 : 1;
   // 用指数写法规避二进制浮点误差（如 1.005 * 100 = 100.49999999999999）
   const shifted = Number(`${Math.abs(v)}e${d}`);
@@ -71,19 +71,22 @@ export function round(n, digits = 2) {
   return Object.is(result, -0) ? 0 : result;
 }
 
-/** 金额显示：千分位 + 指定小数位 */
+/**
+ * 金额显示：千分位 + 至少 digits 位小数，但用户输入的有效小数位不四舍五入。
+ * 如 8.5 → 8.50，0.025 → 0.025，0.00125 → 0.00125（不再被压成 0.03 / 0.00）。
+ */
 export function money(n, digits = 2) {
   const v = Number(n) || 0;
   return v.toLocaleString('en-US', {
     minimumFractionDigits: digits,
-    maximumFractionDigits: digits,
+    maximumFractionDigits: Math.max(digits, 12),
   });
 }
 
-/** 数量显示：最多 3 位小数，去尾 0 */
+/** 数量显示：至少 0 位、最多 12 位小数（不再四舍五入用户填的小数数量） */
 export function qty(n, digits = 3) {
   const v = Number(n) || 0;
-  return v.toLocaleString('en-US', { maximumFractionDigits: digits });
+  return v.toLocaleString('en-US', { maximumFractionDigits: Math.max(digits, 12) });
 }
 
 /** 汇率换算 */

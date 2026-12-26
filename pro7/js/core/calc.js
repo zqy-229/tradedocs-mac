@@ -9,9 +9,10 @@ import { pro7EnsureTierShape } from './tier.js';
 
 /** 单行金额：数量 × 单价 − 行折扣（折扣可选，报给客户的报价单常用这一列） */
 export function lineAmount(item) {
-  const gross = num(item.qty) * num(item.unitPrice);
-  const off = num(item.discount);
-  return round(off ? Math.max(0, gross - off) : gross, 2);
+  const gross = Math.max(0, num(item.qty)) * Math.max(0, num(item.unitPrice));
+  const off = Math.max(0, num(item.discount));
+  // 不再强制压成 2 位小数：用户输入 0.025 × 3 就该得到 0.075
+  return round(off ? Math.max(0, gross - off) : gross, 12);
 }
 
 /**
@@ -36,17 +37,18 @@ export function recalcDoc(doc) {
 
   items.forEach((it, i) => {
     it.order = i;
-    it.qty = num(it.qty);
-    it.unitPrice = num(it.unitPrice);
-    it.ctns = num(it.ctns);
-    it.nw = num(it.nw);
-    it.gw = num(it.gw);
+    it.qty = Math.max(0, num(it.qty));
+    it.unitPrice = Math.max(0, num(it.unitPrice));
+    if (Array.isArray(it.tierPrices)) it.tierPrices = it.tierPrices.map((v) => (v === '' || v === null || v === undefined) ? v : Math.max(0, num(v)));
+    it.ctns = Math.max(0, num(it.ctns));
+    it.nw = Math.max(0, num(it.nw));
+    it.gw = Math.max(0, num(it.gw));
     // cm 模式：体积 = 长×宽×高 / 1,000,000（cm→m³），这样合计才有数
     if (it.measUnit === 'cm') {
       const L = num(it.ctnL), W = num(it.ctnW), H = num(it.ctnH);
-      it.meas = (L > 0 && W > 0 && H > 0) ? round(L * W * H / 1000000, 6) : 0;
+      it.meas = (L > 0 && W > 0 && H > 0) ? round(L * W * H / 1000000, 12) : 0;
     } else {
-      it.meas = num(it.meas);
+      it.meas = Math.max(0, num(it.meas));
     }
 
     const ctns = it.ctns || 0;
@@ -66,16 +68,16 @@ export function recalcDoc(doc) {
     //   · 装箱单、报关单 → 箱数 × 每箱值（报关单表头要的是整票件数/毛净重）
     //   · 其它单据       → 每行的值直接相加（历史上就是这样，不动）
     if (weightByCtns) {
-      totalNw += round(mult * it.nw, 3);
-      totalGw += round(mult * it.gw, 3);
-      totalMeas += round(mult * it.meas, 4);
+      totalNw += round(mult * it.nw, 12);
+      totalGw += round(mult * it.gw, 12);
+      totalMeas += round(mult * it.meas, 12);
     } else {
       totalNw += it.nw;
       totalGw += it.gw;
       totalMeas += it.meas;
     }
     // 单件体积 × 件数：发票/合同/报价单的「Meas. 合计」用这个口径
-    totalMeasQty += round(it.meas * (it.qty || 0), 4);
+    totalMeasQty += round(it.meas * (it.qty || 0), 12);
   });
 
   // 装箱单的口径修正：总件数用 ctns 汇总
@@ -84,36 +86,36 @@ export function recalcDoc(doc) {
   }
 
   doc.totals = {
-    totalQty: round(totalQty, 3),
-    totalAmount: round(totalAmount, 2),
-    totalNw: round(totalNw, 3),
-    totalGw: round(totalGw, 3),
-    totalMeas: round(totalMeas, 4),
-    totalMeasQty: round(totalMeasQty, 4),
+    totalQty: round(totalQty, 12),
+    totalAmount: round(totalAmount, 12),
+    totalNw: round(totalNw, 12),
+    totalGw: round(totalGw, 12),
+    totalMeas: round(totalMeas, 12),
+    totalMeasQty: round(totalMeasQty, 12),
   };
 
   /* ---- 费用与总计（报价单 / PI / CI 常见：小计 → 折扣 → 增值税 → 保险 → 运费 → 总计） ---- */
   const subtotal = doc.totals.totalAmount;
-  const discount = num(doc.discount);
-  const taxable = round(subtotal - discount, 2);
-  const taxRate = num(doc.taxRate);
-  const taxAmount = round(taxable * taxRate / 100, 2);
-  const insurance = num(doc.insuranceFee);
-  const shipping = num(doc.shippingFee);
-  const tooling = num(doc.toolingFee);
+  const discount = Math.max(0, num(doc.discount));
+  const taxable = Math.max(0, round(subtotal - discount, 12));
+  const taxRate = Math.max(0, num(doc.taxRate));
+  const taxAmount = round(taxable * taxRate / 100, 12);
+  const insurance = Math.max(0, num(doc.insuranceFee));
+  const shipping = Math.max(0, num(doc.shippingFee));
+  const tooling = Math.max(0, num(doc.toolingFee));
   const others = otherFeeRows(doc);
 
   doc.totals.subtotal = subtotal;
-  doc.totals.discount = round(discount, 2);
+  doc.totals.discount = round(discount, 12);
   doc.totals.taxable = taxable;
   doc.totals.taxRate = taxRate;
   doc.totals.taxAmount = taxAmount;
-  doc.totals.insuranceFee = round(insurance, 2);
-  doc.totals.shippingFee = round(shipping, 2);
-  doc.totals.otherFee = round(others.reduce((s, r) => s + r.amount, 0), 2);
+  doc.totals.insuranceFee = round(insurance, 12);
+  doc.totals.shippingFee = round(shipping, 12);
+  doc.totals.otherFee = round(others.reduce((s, r) => s + r.amount, 0), 12);
   doc.totals.otherFeeList = others.map((r) => ({ label: r.label, amount: r.amount }));
-  doc.totals.toolingFee = round(tooling, 2);
-  doc.totals.grandTotal = round(taxable + taxAmount + insurance + shipping + doc.totals.otherFee + tooling, 2);
+  doc.totals.toolingFee = round(tooling, 12);
+  doc.totals.grandTotal = round(taxable + taxAmount + insurance + shipping + doc.totals.otherFee + tooling, 12);
   doc.grandTotal = doc.totals.grandTotal;
 
   return doc;
@@ -153,10 +155,10 @@ export function otherFeeRows(doc) {
   if (!doc) return [];
   const list = [];
   const push = (label, amount) => {
-    const a = num(amount);
+    const a = Math.max(0, num(amount));
     const raw = String(label || '').trim();
     if (!a && !raw) return;          // 名和额都空 → 整行不算
-    list.push({ label: raw, amount: round(a, 2) });
+    list.push({ label: raw, amount: round(a, 12) });
   };
 
   // 数组里有内容就以数组为准；否则回退到旧字段（兼容老数据）

@@ -278,12 +278,17 @@ const NUM_ALLOWED = /^-?\d*\.?\d*$/;
 function guardNumberInput(el) {
   if (!el || el.dataset.numGuard) return;
   el.dataset.numGuard = '1';
+  // 商品明细里的数量 / 单价 / 折扣 / 阶梯价 / 件重尺等都不允许负数
+  const bindPath = el.getAttribute('data-bind') || '';
+  const nonNeg = el.hasAttribute('data-nonneg') || /^(items\.|tierQs\.)/.test(bindPath);
   const clean = () => {
     const raw = String(el.value ?? '');
-    if (raw === '' || NUM_ALLOWED.test(raw)) return;
+    if (raw === '' || (nonNeg ? /^\d*\.?\d*$/.test(raw) : NUM_ALLOWED.test(raw))) return;
     // 去掉所有不是数字 / 小数点 / 负号开头的内容
     let s = raw.replace(/[^\d.\-]/g, '');
-    s = (s.startsWith('-') ? '-' : '') + s.replace(/-/g, '');       // 负号只能在最前
+    // 数量 / 单价 / 阶梯价等不接受负数：输入了负号就清空这一格（按 0 处理），不要偷偷变成正数
+    if (nonNeg) { if (s.startsWith('-')) { el.value = ''; return; } s = s.replace(/-/g, ''); }
+    else s = (s.startsWith('-') ? '-' : '') + s.replace(/-/g, '');   // 非商品字段：负号只能在最前
     const firstDot = s.indexOf('.');
     if (firstDot >= 0) {
       const head = s.slice(0, firstDot + 1);
@@ -2983,6 +2988,7 @@ export function refreshItemsTable() {
   const host = body.closest('#formHost') || document.getElementById('formHost');
   const onRefresh = state._refreshPreview;
   // 重新只绑定表格内事件
+  guardNumberInputs(body);   // 先装上限流（负数/非法字符在绑定输入前就清掉）
   body.querySelectorAll('[data-bind]').forEach((el) => {
     const path = el.getAttribute('data-bind');
     const cast = el.getAttribute('data-cast');

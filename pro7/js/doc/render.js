@@ -28,13 +28,13 @@ const D_UNIT = { weight: 'kg', meas: 'm³', pack: 'ctn' };
 
 /** 重量显示（3 位小数 + 单位） */
 function w3(v, unit) {
-  const n = Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 3 });
+  const n = Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 12 });
   return `${n} ${unit || D_UNIT.weight}`;
 }
 
 /** 体积显示（4 位小数 + 单位，行业惯例） */
 function v4(v, unit) {
-  const n = Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 4 });
+  const n = Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 12 });
   return `${n} ${unit || D_UNIT.meas}`;
 }
 
@@ -1568,7 +1568,7 @@ function renderCustoms(doc, tpl) {
   const coins = doc.currency || '';
   const money = (x) => {
     if (!has(x) && !num(x)) return '';
-    return num(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return num(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 12 });
   };
   const moneyCur = (x) => {
     const t = money(x);

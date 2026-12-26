@@ -8,7 +8,7 @@
  *    排查「装了新版怎么还是旧界面」这类问题时非常有用。
  * ============================================================= */
 
-export const APP_VERSION = '1.0.34';
+export const APP_VERSION = '1.0.35';
 export const BUILD_DATE = '2026-12-26';
 
 import { esc, clone, bytes, timeAgo, today } from './core/util.js';
@@ -1121,7 +1121,7 @@ function pro7BindPreviewInlineEdit() {
     .replace(/\u00a0/g, ' ').replace(/\r\n?/g, '\n');
   const parseNum = (raw) => {
     const n = Number(String(raw).replace(/[,\s，]/g, ''));
-    return Number.isFinite(n) ? n : 0;
+    return Number.isFinite(n) ? Math.max(0, n) : 0;   // 数量 / 单价 / 阶梯价等不接受负数
   };
   const writeCell = (cell) => {
     const path = cell.getAttribute('data-edit-field') || '';
@@ -1745,7 +1745,7 @@ function updateStatus() {
     const items = state.doc.items.length;
     el.statusDoc.textContent = pro7IsTierQuote(state.doc)
       ? `${t(`doc.${state.doc.type}`)} · ${state.doc.docNo || '—'} · ${items} ${t('sum.items')} · 阶梯报价`
-      : `${t(`doc.${state.doc.type}`)} · ${state.doc.docNo || '—'} · ${items} ${t('sum.items')} · ${state.doc.currency} ${state.doc.totals.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      : `${t(`doc.${state.doc.type}`)} · ${state.doc.docNo || '—'} · ${items} ${t('sum.items')} · ${state.doc.currency} ${state.doc.totals.totalAmount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`;
   } else {
     el.statusDoc.textContent = `${state.docs.filter((d) => !isDocTypeHidden(d.type)).length} ${t('drafts.title')}`;
   }
@@ -2259,7 +2259,7 @@ function draftItemHtml(d, exact = false) {
       <div class="r2">
         <span>${esc(d.buyer?.companyName || '—')}</span>
         <span>${esc(d.date || '')}</span>
-        <span>${pro7IsTierQuote(d) ? `${items} 行 · 🏷 阶梯报价` : `${items} 行 ${esc(d.currency || '')} ${(d.totals?.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}</span>
+        <span>${pro7IsTierQuote(d) ? `${items} 行 · 🏷 阶梯报价` : `${items} 行 ${esc(d.currency || '')} ${(d.totals?.totalAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 12 })}`}</span>
         <div class="spacer" style="flex:1"></div>
         <span style="color:var(--c-text-mute)">${esc(timeAgo(d.updatedAt))}</span>
       </div>
@@ -4190,7 +4190,7 @@ function pro7ReuseQuoteDialog() {
   const prevIsTier = !!(prev.type === 'quotation' && prev.tierPricing);
   const prevCols = prevIsTier ? pro7TierCols(prev).filter((c) => c.q > 0) : [];
   const docIsTier = pro7IsTierQuote(doc);
-  const fmt = (v) => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const fmt = (v) => Number(v || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 12 });
   const E = (v) => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
   const old = document.getElementById('pro7ReuseMask'); if (old) old.remove();
